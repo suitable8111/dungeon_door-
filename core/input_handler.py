@@ -18,6 +18,7 @@ class InputHandler:
         pygame.K_KP7: (-1, -1), pygame.K_KP9: (1, -1),
         pygame.K_KP1: (-1,  1), pygame.K_KP3: (1,  1),
     }
+    _ALT_MOVE = {pygame.K_w:(0,-1), pygame.K_a:(-1,0), pygame.K_s:(0,1), pygame.K_d:(1,0)}
     _ITEM = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2, pygame.K_4: 3, pygame.K_5: 4}
     _SINGLE_KEYS = {
         pygame.K_SPACE, pygame.K_PERIOD, pygame.K_KP5,
@@ -40,6 +41,7 @@ class InputHandler:
     }
 
     def __init__(self):
+        self.wasd_move = False
         self._prev_single  = set()
         self._held_key     = None
         self._move_timer   = 0.0
@@ -47,6 +49,20 @@ class InputHandler:
         self._wasd_prev    = set()
         self._wasd_fired   = set()
         self._ctrl_prev    = set()  # Ctrl 조합 중복 방지
+
+    def set_control_layout(self, layout):
+        self.wasd_move = layout == 'wasd'
+        self._held_key = None
+        self._move_timer = 0
+        self._wasd_prev.clear()
+        self._wasd_fired.clear()
+        self._ctrl_prev.clear()
+
+    def move_keys(self, keys):
+        if self.wasd_move and not (keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]
+                                  or keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL]):
+            return {**self._MOVE, **self._ALT_MOVE}
+        return self._MOVE
 
     def set_move_speed(self, speed: float):
         self._move_speed = max(0.5, float(speed))
@@ -56,6 +72,7 @@ class InputHandler:
         keys    = pygame.key.get_pressed()
         actions = []
         ctrl    = keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL]
+        shift   = keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]
 
         # ── 단일 입력 감지 ────────────────────────────────────────────
         curr_single  = {k for k in self._SINGLE_KEYS if keys[k]}
@@ -101,7 +118,7 @@ class InputHandler:
             actions.append({'type': 'combo_skill', 'combo': self._CTRL_COMBO[k]})
 
         # ── WASD 단일 스킬 (Ctrl 없을 때만) ──────────────────────────
-        wasd_curr          = {char for k, char in self._WASD.items() if keys[k]}
+        wasd_curr          = {char for k, char in self._WASD.items() if keys[k]} if (not self.wasd_move or shift) and not ctrl else set()
         wasd_just_pressed  = wasd_curr - self._wasd_prev
         wasd_just_released = self._wasd_prev - wasd_curr
 
@@ -121,7 +138,7 @@ class InputHandler:
         initial_delay = max(80, int(MOVE_INITIAL_DELAY / self._move_speed))
 
         active = None
-        for k, vec in self._MOVE.items():
+        for k, vec in self.move_keys(keys).items():
             if keys[k]:
                 active = (k, vec)
                 break

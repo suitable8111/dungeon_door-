@@ -63,7 +63,7 @@ def _add_loops(dungeon, rooms, n):
 
 def _pick_layout(floor_level, theme_idx):
     """층/테마 기반 가중 선택. 1~2층은 튜토리얼이라 기본 방."""
-    if floor_level <= 2:
+    if floor_level <= 5:
         return 'rooms'
     # 테마 성향: 자연=동굴↑, 기계/고성=회랑↑, 그 외 고른 분포
     w = {'rooms': 4, 'cavern': 3, 'arena': 2, 'hall': 2}
@@ -123,12 +123,15 @@ def _layout_rooms(dungeon, floor_level):
     Room, _carve_room, _connect_rooms, _, _ = _shared()
     rooms = []
     W, H = dungeon.width, dungeon.height
-    cap = min(18, 12 + floor_level)
+    cap = (5 + (floor_level - 1) // 2 if floor_level <= 5 else min(18, 12 + floor_level))
+    # Keep early corridors short while retaining the full map/camera dimensions.
+    span_x, span_y = (min(W, 36), min(H, 30)) if floor_level <= 5 else (W, H)
+    offset_x, offset_y = (W - span_x) // 2, (H - span_y) // 2
     for _ in range(200):
         if len(rooms) >= cap:
             break
         w = random.randint(5, 12); h = random.randint(5, 12)
-        x = random.randint(1, W - w - 2); y = random.randint(1, H - h - 2)
+        x = offset_x + random.randint(1, span_x - w - 2); y = offset_y + random.randint(1, span_y - h - 2)
         r = Room(x, y, w, h)
         if any(r.intersects(e) for e in rooms):
             continue

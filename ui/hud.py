@@ -309,7 +309,7 @@ class HUD:
             p_h = 66 + _hl * 22 + 14 + 40 + 16
         else:
             p_w = 440
-            p_h = 350
+            p_h = 406
 
         p_x = cx - p_w // 2
         p_y = H  // 2 - p_h // 2 - 18
@@ -765,6 +765,7 @@ class HUD:
                 (t('pause_sfx'), 'sfx',  settings.get('sfx_vol', 0.8)),
                 (t('pause_lang'),'lang', lang_val),
                 (t('pause_fs'),  'fs',   fs_val),
+                (t('controls_label'), 'controls', t('controls_wasd' if settings.get('control_layout')=='wasd' else 'controls_classic')),
                 (t('settings_back'), 'back', None),
             ]
 
@@ -810,7 +811,7 @@ class HUD:
                 elif isinstance(val, str):
                     vs = self.font_md.render(val, True, tc)
                     screen.blit(vs, (rect.right - vs.get_width() - 14, iy + 12))
-                    if act and tag in ('lang', 'fs'):
+                    if act and tag in ('lang', 'fs', 'controls'):
                         hs = self.font_sm.render(t('adj_hint'), True, GRAY)
                         screen.blit(hs, (rect.left + ls.get_width() + 14, iy + 14))
 
@@ -891,7 +892,7 @@ class HUD:
         W, H = WINDOW_WIDTH, WINDOW_HEIGHT
         cx = W // 2
         screen.fill((7, 7, 16))
-        pw, ph = 620, 496
+        pw, ph = 620, 530
         px, py = cx - pw // 2, H // 2 - ph // 2
         pygame.draw.rect(screen, (10, 10, 26), (px, py, pw, ph), border_radius=8)
         pygame.draw.rect(screen, (70, 66, 105), (px, py, pw, ph), 2, border_radius=8)
@@ -906,7 +907,7 @@ class HUD:
         ccol = (108, 108, 128) if locked else _CC.get(char_class, (235, 185, 60))
 
         # ── 좌측: 아바타 프리뷰 박스 ──────────────────────────────────
-        prev_w, prev_h = 236, 320
+        prev_w, prev_h = 236, 344
         prev_x, prev_y = px + 26, py + 78
         pygame.draw.rect(screen, (16, 16, 30), (prev_x, prev_y, prev_w, prev_h),
                          border_radius=6)
@@ -914,12 +915,15 @@ class HUD:
                          border_radius=6)
         # 바닥 원형 그림자
         pygame.draw.ellipse(screen, (6, 6, 14),
-                            (prev_x + 58, prev_y + prev_h - 54, 120, 26))
+                            (prev_x + 58, prev_y + 235, 120, 26))
         av = avatar_surface(230, appearance, char_class, scale=11)
         screen.blit(av, (prev_x + prev_w // 2 - 115, prev_y + 20))
         cls_name = self.font_lg.render(t('class_' + char_class), True, ccol)
         screen.blit(cls_name, (prev_x + prev_w // 2 - cls_name.get_width() // 2,
-                               prev_y + prev_h - 34))
+                               prev_y + 263))
+        for key,offset,col in (('role_',294,ccol),('role_trait_',316,(192,205,223))):
+            desc=self._fit_text(self.font_sm,t(key+char_class),prev_w-16,col)
+            screen.blit(desc,(prev_x+(prev_w-desc.get_width())//2,prev_y+offset))
 
         # 미해금 직업: 자물쇠 + 요구조건 오버레이
         if locked:
@@ -1054,7 +1058,7 @@ class HUD:
         overlay.fill((0, 0, 0, 200))
         screen.blit(overlay, (0, 0))
 
-        bw = 370
+        bw = 410
         _tags = tags or ['resume', 'save', 'bgm', 'sfx', 'fs', 'lang', 'title', 'quit']
         bh = 90 + len(_tags) * 46 + 30
         bx = WINDOW_WIDTH  // 2 - bw // 2
@@ -1082,6 +1086,7 @@ class HUD:
                 'tips': f"{t('pause_tips')}    {t('pause_fs_on') if settings.get('tips', True) else t('pause_fs_off')}",
                 'fs':   f"{t('pause_fs')}    {fs_val}",
                 'lang': f"{t('pause_lang')}    {lang_val}",
+                'controls': f"{t('controls_label')}    {t('controls_wasd' if settings.get('control_layout')=='wasd' else 'controls_classic')}",
                 'title': t('pause_title_'),
                 'quit': t('pause_quit'),
             }.get(tag, tag)
@@ -1342,7 +1347,12 @@ class HUD:
         sec_header('sec_equip', LIGHT_GRAY)
         _SLOT_LABELS = {'head': t('slot_head_s'), 'body': t('slot_body_s'), 'weapon': t('slot_wpn_s'),
                         'off_hand': t('slot_off_hud'), 'accessory': t('slot_acc_s'), 'feet': t('slot_feet_s')}
+        if getattr(self,'compact_early',False) and not any(player.equipment.values()):
+            screen.blit(self.font_sm.render(t('hud_no_equip'), True, (105,117,139)), (rx+8,y))
+            y += 16
         for slot, item in player.equipment.items():
+            if item is None and getattr(self,'compact_early',False):
+                continue
             lbl_s = self.font_sm.render(_SLOT_LABELS.get(slot, slot), True, (100, 100, 130))
             if item:
                 pygame.draw.rect(screen, (20, 22, 38), (rx+6, y-1, pw-12, 15))
@@ -1376,17 +1386,21 @@ class HUD:
         for i in range(5):
             if i < len(cons):
                 item = cons[i]
-                nm = item.name if len(item.name) <= 8 else item.name[:7] + '…'
-                cnt = f" x{item.count}" if getattr(item, 'count', 1) > 1 else ""
-                pygame.draw.rect(screen, (20, 22, 38), (rx+6, y-1, pw-12, 14))
-                txt = self.font_sm.render(f"[{i+1}] {nm}{cnt}", True, item.color)
+                short_keys={'health_potion','large_health_potion','return_scroll'}
+                nm = t('quick_'+item.key) if item.key in short_keys else item.name
+                cnt = f"x{item.count}" if getattr(item, 'count',1)>1 else ""
+                pygame.draw.rect(screen,(20,22,38),(rx+6,y-1,pw-12,14))
+                count_s=self.font_sm.render(cnt,True,(207,218,233))
+                txt=self._fit_text(self.font_sm,f"[{i+1}] {nm}",pw-20-count_s.get_width(),item.color)
+                if cnt:
+                    screen.blit(count_s,(rx+pw-9-count_s.get_width(),y))
             else:
                 txt = self.font_sm.render(f"[{i+1}] ---", True, (40, 40, 60))
             screen.blit(txt, (rx+8, y)); y += 14
         y += 2
 
         # ── 단일 스킬 (W/A/S/D) ─────────────────────────────────────
-        sec_header('sec_skills', LIGHT_GRAY)
+        sec_header('sec_skills_shift' if getattr(self,'wasd_move',False) else 'sec_skills', LIGHT_GRAY)
         sl = skill_levels or {}
         _eq = equipped_skills or DEFAULT_EQUIPPED
         for slot in ('W', 'A', 'S', 'D'):
@@ -1425,14 +1439,18 @@ class HUD:
 
         # ── 강화 스킬 ────────────────────────────────────────────────
         from core.skills import COMBO_SKILL_DEFS, combo_def
-        sec_header('sec_combo', (130, 110, 200))
         uc = unlocked_combos or set()
         sb = skill_books or set()
+        compact = getattr(self,'compact_early',False)
+        if not compact or uc or sb:
+            sec_header('sec_combo', (130, 110, 200))
         _cc = getattr(player, 'char_class', 'warrior')
         for cid, _base in COMBO_SKILL_DEFS.items():
             cdef = combo_def(cid, _cc)
             unlocked = cid in uc
             has_book = cid in sb
+            if compact and not unlocked and not has_book:
+                continue
             ready    = skill_mgr.ready(cid) if (skill_mgr and unlocked) else False
             rem      = skill_mgr.remaining_sec(cid) if (skill_mgr and unlocked) else 0.0
 
@@ -1466,11 +1484,14 @@ class HUD:
 
         # ── 궁극기 ──────────────────────────────────────────────────
         from core.skills import ULTIMATE_SKILL_DEFS, ultimate_def_for
-        sec_header('sec_ultimate', (255, 120, 50))
+        if not compact or any(player.level >= d['level_req'] for d in ULTIMATE_SKILL_DEFS.values()):
+            sec_header('sec_ultimate', (255, 120, 50))
         _cc = getattr(player, 'char_class', 'warrior') if player else 'warrior'
         for uid, _base in ULTIMATE_SKILL_DEFS.items():
             udef = ultimate_def_for(uid, _cc)
             unlocked_ult = player and player.level >= udef['level_req']
+            if compact and not unlocked_ult:
+                continue
             ready_ult    = skill_mgr.ready(uid) if (skill_mgr and unlocked_ult) else False
             rem_ult      = skill_mgr.remaining_sec(uid) if (skill_mgr and unlocked_ult) else 0.0
             frac_ult     = skill_mgr.cooldown_frac(uid) if (skill_mgr and unlocked_ult) else 0.0

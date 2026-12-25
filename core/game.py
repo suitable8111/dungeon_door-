@@ -207,6 +207,7 @@ class Game:
 
         self.clock    = pygame.time.Clock()
         self.input    = InputHandler()
+        self.input.set_control_layout(self._settings.get('control_layout','classic'))
         self.hud      = HUD()
         self.animator = Animator()
         self.audio    = AudioManager()
@@ -340,6 +341,10 @@ class Game:
         self._combo_count: int = 0
         self._combo_ms: float = 0.0
         self._combo_font = None  # 첫 렌더 시 lazy 생성
+        # 열광(FEVER) — 무한 생존 콤보 천장 돌파 상태
+        self._fever_active = False   # 20연쇄 돌입 시 발동, 연쇄 끊기면 해제
+        self._fever_peak   = 0       # 이번 런 최고 연쇄(결과·공유용)
+        self._fever_pulse  = 0.0     # HUD 열광 펄스(0~1, 사인 진동용 누적시간)
 
         # 펀치 줌 (크리티컬·보스킬 순간 화면 확대 임팩트)
         self._punch_zoom_ms:  float = 0.0
@@ -1780,6 +1785,9 @@ class Game:
                     self._combo_ms = max(0.0, self._combo_ms - world_dt)
                     if self._combo_ms == 0:
                         self._combo_count = 0
+                        self._end_fever()
+                if self._fever_active:
+                    self._fever_pulse += world_dt / 1000.0
                 # co-op 생존: 클라는 적을 시뮬 안 함(호스트 스냅샷 권위), 드래프트 중엔 정지
                 _skip_enemies = False
                 if self._survival_coop and self.net is not None:
@@ -2601,6 +2609,40 @@ class Game:
                 self.audio.bgm.play(f'theme_{self.dungeon.theme_index}')
 
     # ─────────────── 새 게임 / 불러오기 ──────────────────────────────
+    def _reset_character_runtime(self):
+        """Do not carry another slot's visual, skill or encounter transients."""
+        self.animator = Animator()
+        self.vfx_loot.clear()
+        self.hud._gold_shown = None
+        self._move_anim_offset = [0.0,0.0]
+        self._fade_alpha = self._fade_dir = 0
+        self._fade_callback = None
+        self._shake_timer = self._shake_intensity = 0
+        for attr in ('_hitstop_ms','_hurt_flash_ms','_punch_zoom_ms','_gold_flash_ms',
+                     '_white_flash_ms','_slowmo_ms','_quest_clear_ms','_atk_cd_timer',
+                     '_atk_phase','_atk_timer','_chain_step','_chain_window_ms',
+                     '_cancel_bonus_ms','_cbm_primed_ms','_archer_deadeye_ms',
+                     '_windmill_ms','_windmill_tick_ms','_stamina_delay_ms',
+                     '_infinite_sp_ms','_breaker_cheap_sp_ms','_combo_count','_combo_ms',
+                     '_fortify_def_bonus','_fortify_atk_bonus'):
+            setattr(self,attr,0)
+        self._slowmo_factor = 1.0
+        self._fortify_effect = self._ult_active = None
+        self._fever_active = False
+        self._fever_peak = self._fever_pulse = 0
+        self._pet = None
+        self._pet_trail = []
+        self._tut_active = None
+        self._tut_queue.clear()
+        self._skillbook_open = False
+        self._enhance_open = False
+        self._inv_confirm_idx = self._inv_drag_idx = None
+        self._dialog = None
+        self._burning_active = False
+        self._survival_active = False
+        self._survival_coop = False
+        self._reset_augments()
+
     def _new_game(self, char_class='warrior', char_name='Hero', slot=None,
                   appearance=None):
         if slot is not None:
@@ -2610,6 +2652,9 @@ class Game:
         self._char_appearance = dict(appearance) if appearance else \
             {'skin': 0, 'hair': 0, 'haircol': 0}
         delete_save(self._save_slot)
+        self._reset_character_runtime()
+        self.player = None
+        self._skill_points = 0
         self._save_data       = None
         self.floor            = 1
         self._facing          = 'down'
@@ -2617,12 +2662,14 @@ class Game:
         self.messages         = []
         self.skills           = SkillManager()
         self._run_kills       = 0
+        self._chapter_blessing_pending = True
+        self._opening_wait_action = False
+        self._opening_grace_ms = 0.0
         self._unlocked_combos = set()
         self._skill_books     = set()
         self._skill_levels    = {sid: 1 for sid in ALL_SKILL_DEFS}
         self._skill_xp        = {sid: 0 for sid in ALL_SKILL_DEFS}
         self._equipped_skills = default_equipped_for(self._char_class)
-        self._apply_subclass_equips()
         self._skill_enchants  = {
             sid: {'power': 0, 'haste': 0, 'efficiency': 0, 'arcane': 0}
             for sid in ALL_SKILL_DEFS
@@ -2646,9 +2693,21 @@ class Game:
         self._max_floor_reached = 1
         self._load_floor(is_new_game=True)
         # 시작 지원: 마을 귀환 포탈 5개 (누적 아이템 — 마을·던전을 오갈 수 있게)
+        self.player.chapter_blessing_pending = True
+        self._give_inventory_item('health_potion', count=3)
         self._give_inventory_item('return_scroll', count=5)
+        self.messages.append((t('chapter_intro'), 'good'))
+        self.messages.append((t('chapter_goal_wasd' if self.input.wasd_move else 'chapter_goal'), 'info'))
         self.state = 'playing'
         self._maybe_begin_coop()   # co-op 대기 중이면 마을 진입 + 세션 부착
+        if self._chapter_route_enabled():
+            if self._settings.get('tips', True):
+                self._tut_active = None
+                self._tut_queue.clear()
+                self.state = 'chapter_intro'
+            else:
+                self._opening_wait_action = True
+                self.animator.add(BannerAnim(t('chapter_one'), (255,220,150), y=110,size=16,duration_ms=3000))
 
     # ─────────────── 테스트 모드 ──────────────────────────────────────
     def start_test_mode(self, floor: int = 1, char_class='warrior'):
@@ -2748,12 +2807,15 @@ class Game:
         self.clock.tick()   # 초기화 누적 시간 소비 — 첫 dt가 타이머를 왜곡하지 않도록
 
     def _continue_game(self, slot=None):
+        self._opening_wait_action = False
+        self._opening_grace_ms = 0.0
         if slot is not None:
             self._save_slot = slot
             self._save_data = load_game(slot)
         data = self._save_data
         if not data:
             self._new_game(); return
+        self._reset_character_runtime()
         # 씬 상태 초기화 — 이전 세션이 마을/co-op던전이었어도 스테일 상태를 남기지 않는다
         # (안 하면 _maybe_begin_coop이 _enter_town을 건너뛰어 던전+마을 겹침·좌표 어긋남)
         self._in_town         = False
@@ -2804,8 +2866,7 @@ class Game:
         else:
             self._skill_xp = {sid: _raw_xp.get(sid, 0) for sid in ALL_SKILL_DEFS}
         self._skill_points    = data.get('skill_points', 0)
-        self._equipped_skills = data.get('equipped_skills', DEFAULT_EQUIPPED.copy())
-        self._apply_subclass_equips()
+        self._equipped_skills = data.get('equipped_skills') or default_equipped_for(self._char_class)
         _raw_enc = data.get('skill_enchants', {})
         self._skill_enchants = {}
         for sid in ALL_SKILL_DEFS:
@@ -2823,13 +2884,24 @@ class Game:
         self.player  = Player.from_save(start[0], start[1], data['player'], self._item_data,
                                         char_class=self._char_class, char_name=self._char_name,
                                         appearance=self._char_appearance)
+        self.player.chapter_blessing_pending = bool(data['player'].get('chapter_blessing_pending', False))
+        self._chapter_blessing_pending = self.player.chapter_blessing_pending
+        self.player.chapter_route = data['player'].get('chapter_route', '')
+        self.player.chapter_route_floor = int(data['player'].get('chapter_route_floor', 0))
+        self._respawn_max = 0 if self.floor <= 5 else sum(1 for e in dungeon.enemies if not e.is_prop and not e.flee and not e.is_boss)
+        self._respawn_timer_ms = self._RESPAWN_INTERVAL
+        self._spawn_door_gate()
+        self._apply_chapter_route()
         # 2차 전직 복원 (스탯 델타는 이미 저장된 max_hp/attack 등에 반영돼 있음)
         self.player.subclass = data.get('subclass')
         self.player.subclass_sp_reduce = data.get('subclass_sp_reduce', 0.0)
+        self._apply_subclass_equips()
+        self._apply_skill_level_cds()
         self._attach_pet()
         self._apply_relic_bonus()
         self.camera  = Camera(MAP_WIDTH, MAP_HEIGHT)
         self.camera.center_on(self.player.x, self.player.y)
+        self._apply_map_fx()
         if not self._is_test_mode:
             self._reveal_player()
         self.messages.append((t('floor_cont', self.floor), 'good'))
@@ -2876,6 +2948,10 @@ class Game:
             self.messages.append((t('floor_arrive', self.floor), 'good'))
             if is_new_theme(self.floor):
                 self.messages.append((t('new_theme', self._theme['name']), 'info'))
+            if self.floor == 6 and not self._coop_dungeon and not self._is_test_mode:
+                self.messages.append((t('chapter_two'), 'good'))
+                self.messages.append((t('chapter_two_goal'), 'info'))
+                self.animator.add(BannerAnim(t('chapter_two'), (255,220,150), y=105,size=16,duration_ms=2800))
             if dungeon.is_boss_floor:
                 self.messages.append((t('boss_incoming'), 'bad'))
                 self.audio.play('boss_appear')
@@ -2917,6 +2993,9 @@ class Game:
         self._respawn_timer_ms = self._RESPAWN_INTERVAL
         # 던전 문 관문 설정 (리스폰 기준치 확정 후 — '생존의 방'이 기준치를 증폭시킨다)
         self._spawn_door_gate()
+        if self._chapter_route_enabled():
+            self._respawn_max = 0  # finite early-floor encounters, no repeat challenge farming
+            self._apply_chapter_route()
 
     def _emit_goblin_sparkle(self, enemy):
         """보물 고블린 주변 금색 반짝임 파티클 (순수 연출)."""
@@ -3161,10 +3240,13 @@ class Game:
         if g is None:
             return
         ty = action['type']
-        if ty == 'move' and action.get('dx'):
-            g['cursor'] = (g['cursor'] + action['dx']) % 3
+        if ty == 'use_item' and 0 <= action.get('slot', -1) < len(g['options']):
+            g['cursor'] = action['slot']
+            self._handle_gate_choice_action({'type':'confirm'})
+        elif ty == 'move' and action.get('dx'):
+            g['cursor'] = (g['cursor'] + action['dx']) % len(g['options'])
             self.audio.play('menu_select')
-        elif ty in ('confirm', 'attack', 'interact'):
+        elif ty == 'confirm':
             effect = g['options'][g['cursor']]
             msg = self._gate_choice_apply(effect)
             g['resolved'] = True
@@ -3305,7 +3387,12 @@ class Game:
             yy += 18
 
     # ─────────────── 이벤트 / 입력 ───────────────────────────────────
+    _REWARD_CHOICE_STATES = frozenset(('chapter_blessing','chapter_route','survival_augment',
+                                       'survival_upgrade','gate_choice'))
+
     def _handle_events(self, dt):
+        initial_state = self.state
+        was_intro = self.state == 'chapter_intro'
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self._quit_game()
@@ -3317,12 +3404,35 @@ class Game:
                     if yes_r.collidepoint(event.pos):
                         self._discard_inventory_item(self._inv_confirm_idx)
                     self._inv_confirm_idx = None
+                elif self.state == 'chapter_intro':
+                    if self._chapter_intro_button().collidepoint(event.pos):
+                        self._begin_chapter_intro()
                 elif self.state == 'menu':
                     self._handle_menu_click(event.pos)
                 elif self.state == 'char_create':
                     self._handle_char_create_click(event.pos)
                 elif self.state == 'paused':
                     self._handle_pause_click(event.pos)
+                elif self.state in ('survival_upgrade','gate_choice'):
+                    rects = self._survival_upgrade_card_rects() if self.state=='survival_upgrade' else self._gate_choice_card_rects()
+                    for i,rect in enumerate(rects):
+                        if rect.collidepoint(event.pos):
+                            if self.state=='survival_upgrade':
+                                self._handle_survival_upgrade_action({'type':'use_item','slot':i})
+                            else:
+                                self._handle_gate_choice_action({'type':'use_item','slot':i})
+                            break
+                elif self.state in ('survival_augment', 'chapter_blessing', 'chapter_route'):
+                    for i, rect in enumerate(self._draft_card_rects()):
+                        if rect.collidepoint(event.pos):
+                            if self.state == 'chapter_blessing':
+                                self._chapter_pick(i)
+                            elif self.state == 'chapter_route':
+                                self._chapter_route_pick(i)
+                            elif i < len(self._aug_choices):
+                                self._aug_cursor = i
+                                self._handle_survival_augment_action({'type': 'confirm'})
+                            break
                 elif self.state == 'inventory':
                     # 카테고리 탭 클릭이면 전환하고 드래그 안 함
                     _tab_hit = next((ci for ci, r in enumerate(self._inv_tab_rects())
@@ -3363,7 +3473,10 @@ class Game:
                     self._inv_drag_pos = event.pos
 
             elif event.type == pygame.KEYDOWN:
-                if self._mp_join_open:
+                if self.state == 'chapter_intro':
+                    if event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                        self._begin_chapter_intro()
+                elif self._mp_join_open:
                     self._handle_join_key(event.key, event.unicode)
                 elif self._chat_open:
                     self._handle_chat_key(event.key, event.unicode)
@@ -3459,6 +3572,17 @@ class Game:
                 elif self.state == 'credits':        # 크레딧: 아무 키 → 스킵
                     self._finish_credits()
 
+        # No carryover from transition frame: mouse confirm cannot also activate a
+        # held game control, and new rewards never accept inputs from their opening frame.
+        if self.state != initial_state and (initial_state in self._REWARD_CHOICE_STATES or
+                                            self.state in self._REWARD_CHOICE_STATES):
+            self.input.update(dt)
+            return
+        # Intro consumes its confirmation; do not also swing on the same event.
+        if was_intro or self.state == 'chapter_intro':
+            self.input.update(dt)
+            return
+
         # 캐릭터 생성 화면은 raw 키 입력 전용 — 액션 처리 건너뜀
         if self.state == 'char_create':
             return
@@ -3468,7 +3592,11 @@ class Game:
             self.input.update(dt)   # 내부 타이머 유지용으로 소비만
             return
 
+        dispatch_state = self.state
         for action in self.input.update(dt):
+            if self.state != dispatch_state and (self.state in self._REWARD_CHOICE_STATES or
+                                                  dispatch_state in self._REWARD_CHOICE_STATES):
+                break
             t = action['type']
 
             if t == 'escape':
@@ -3533,7 +3661,9 @@ class Game:
                         self._quit_game()
                 elif self.state == 'survival_over':
                     self._survival_return_menu()
-                elif self.state in ('survival_upgrade', 'survival_augment'):
+                elif self.state == 'chapter_route':
+                    self.state = 'playing'  # back away without paying or choosing
+                elif self.state in ('survival_upgrade', 'survival_augment', 'chapter_blessing'):
                     pass   # 드래프트 중 ESC 무시 — 반드시 선택
                 elif self.state == 'dead':
                     self._quit_game()
@@ -3565,6 +3695,10 @@ class Game:
                 self._handle_survival_upgrade_action(action)
             elif self.state == 'survival_augment':
                 self._handle_survival_augment_action(action)
+            elif self.state == 'chapter_blessing':
+                self._handle_chapter_blessing_action(action)
+            elif self.state == 'chapter_route':
+                self._handle_chapter_route_action(action)
             elif self.state == 'survival_over':
                 if t in ('confirm', 'attack', 'interact', 'ultimate'):
                     self._survival_return_menu()
@@ -3997,7 +4131,7 @@ class Game:
             dy = action.get('dy', 0)
             dx = action.get('dx', 0)
             if dy != 0:
-                self._menu_settings_sel = (self._menu_settings_sel + dy) % 5
+                self._menu_settings_sel = (self._menu_settings_sel + dy) % 6
                 self.audio.play('menu_select')
             elif dx != 0:
                 self._adjust_menu_setting(dx)
@@ -4020,6 +4154,8 @@ class Game:
             self._toggle_language()
         elif self._menu_settings_sel == 3:
             self._toggle_fullscreen()
+        elif self._menu_settings_sel == 4:
+            self._toggle_controls()
 
     def _confirm_menu_setting(self):
         if self._menu_settings_sel == 2:
@@ -4027,6 +4163,8 @@ class Game:
         elif self._menu_settings_sel == 3:
             self._toggle_fullscreen()
         elif self._menu_settings_sel == 4:
+            self._toggle_controls()
+        elif self._menu_settings_sel == 5:
             self._menu_page = 'main'
 
     def _handle_menu_click(self, pos):
@@ -4110,18 +4248,20 @@ class Game:
                 break
 
     def _handle_menu_settings_click(self, tag):
-        tag_to_idx = {'bgm': 0, 'sfx': 1, 'lang': 2, 'fs': 3, 'back': 4}
+        tag_to_idx = {'bgm': 0, 'sfx': 1, 'lang': 2, 'fs': 3, 'controls': 4, 'back': 5}
         if tag == 'back':
             self._menu_page = 'main'
         elif tag == 'lang':
             self._toggle_language()
         elif tag == 'fs':
             self._toggle_fullscreen()
+        elif tag == 'controls':
+            self._toggle_controls()
         elif tag in tag_to_idx:
             self._menu_settings_sel = tag_to_idx[tag]
 
     def _handle_pause_click(self, pos):
-        bw = 370; bh = 490
+        bw = 410; bh = 90 + len(self._pause_tags()) * 46 + 30
         bx = WINDOW_WIDTH  // 2 - bw // 2
         by = WINDOW_HEIGHT // 2 - bh // 2
         for i in range(len(self._pause_tags())):
@@ -4283,7 +4423,7 @@ class Game:
             tags.append('mp_copy')          # 호스트: 초대 코드 복사
         if self._in_town and self.net is None:
             tags.append('mp_join')          # 마을 싱글: 친구 참가(코드)
-        tags += ['bgm', 'sfx', 'tips', 'fs', 'lang', 'title', 'quit']
+        tags += ['bgm', 'sfx', 'tips', 'fs', 'lang', 'controls', 'title', 'quit']
         return tags
 
     def _handle_pause_action(self, action):
@@ -4317,6 +4457,8 @@ class Game:
             self._toggle_fullscreen()
         elif tag == 'lang':
             self._toggle_language()
+        elif tag == 'controls':
+            self._toggle_controls()
 
     def _confirm_pause(self):
         tag = self._pause_tags()[self._pause_sel]
@@ -4338,6 +4480,8 @@ class Game:
             self._toggle_fullscreen()
         elif tag == 'lang':
             self._toggle_language()
+        elif tag == 'controls':
+            self._toggle_controls()
         elif tag == 'title':
             self.state           = 'menu'
             self._menu_sel       = 0
@@ -4445,6 +4589,12 @@ class Game:
         self._quest_clear_font = None
         self._font_burning_big   = fonts.load_font(28, bold=True)
         self._font_burning_small = fonts.load_font(13)
+
+    def _toggle_controls(self):
+        layout = 'classic' if self.input.wasd_move else 'wasd'
+        self._settings['control_layout'] = layout
+        self.input.set_control_layout(layout)
+        save_settings(self._settings)
 
     def _toggle_tips(self):
         self._settings['tips'] = not self._settings.get('tips', True)
@@ -4565,6 +4715,13 @@ class Game:
 
     # ------------------------------------------------------------------ #
     def _process(self, action):
+        if self._is_fading or self.state == 'chapter_intro':
+            return
+        if (getattr(self,'_opening_wait_action',False) and self._chapter_route_enabled()
+                and self.floor == 1 and action.get('type') in
+                ('move','attack','skill','combo_skill','ultimate','use_item','wait')):
+            self._opening_wait_action = False
+            self._opening_grace_ms = 1800.0
         acted = False
         # co-op 다운/관전: 게임플레이 입력 차단 (부활 대기)
         if self._coop_input_locked() and action.get('type') in (
@@ -4583,6 +4740,8 @@ class Game:
             self.camera.center_on(self.player.x, self.player.y)
 
     def _player_move(self, dx, dy):
+        if self._is_fading:
+            return False
         if not self._in_town:
             self._tut('move')   # 첫 이동 → 기본 조작 안내
         nx, ny = self.player.x + dx, self.player.y + dy
@@ -4610,6 +4769,10 @@ class Game:
 
         # 벽 문: 이동 전에 처리 (blocked=False지만 사실상 벽 안쪽)
         if target_tile.tile_type == TileType.DOOR:
+            if (self.floor == 1 and getattr(self, '_chapter_blessing_pending', False)
+                    and not self._coop_dungeon and not self._survival_active and not self._is_test_mode):
+                self.messages.append((t('chapter_first_fight'), 'warn'))
+                return False
             # 관문 조건 충족 전에는 문이 잠김 (붕괴 탈출 중에는 예외)
             if self._door_locked and not self._collapse_active:
                 if self._gate and self._gate['type'] == 'blind_choice' \
@@ -4625,34 +4788,11 @@ class Game:
                 else:
                     self.messages.append((t('coop_host_only'), 'info'))
                 return True
-            self.audio.play('stairs')
-            if self._collapse_active:
-                self._resolve_collapse_escape()
-            if self.floor >= MAX_FLOOR:
-                self._records = update_records(self.floor, self._run_kills, self.player.gold)
-                if not self._records.get('game_cleared', False):
-                    # ── 최초 999 클리어 → 마스터 정산 + 엔딩 크레딧 (세이브 유지) ──
-                    self._record_theme_clear_for(self.floor)
-                    self._check_game_complete()   # game_cleared=True, 보상 지급
-                    self.messages.append((t('victory'), 'good'))
-                    self._credits_scroll = 0.0
-                    self.state = 'credits'
-                    self.audio.play('levelup_big')
-                else:
-                    # ── 엔들리스 심연: 999층 너머로 계속 하강 ──
-                    self._grant_floor_clear_reward(self.floor)
-                    self.floor += 1
-                    self._abyss_reward()
-                    self._start_fade(self._load_floor)
-            else:
-                # 테마 구간 경계를 넘으면(예: 50→51) 방금 완수한 테마 +1
-                if theme_index(self.floor + 1) > theme_index(self.floor):
-                    self._record_theme_clear_for(self.floor)
-                self._grant_floor_clear_reward(self.floor)
-                self.floor += 1
-                if not self._is_test_mode:
-                    self.achievements.check_floor(self.floor)
-                self._start_fade(self._load_floor)
+            if self._chapter_route_enabled() and self.floor < 5 and not self._is_fading:
+                self._chapter_route_cursor = 0
+                self.state = 'chapter_route'
+                return True
+            self._finish_door_descent()
             return True
 
         # 잠긴 금고문 — 열쇠가 있으면 개방(턴 소모), 없으면 막힘
@@ -4708,10 +4848,9 @@ class Game:
     def _held_move_dir(self):
         """현재 눌려 있는 방향키 (커맨드 액션 판정용). 없으면 None."""
         keys = pygame.key.get_pressed()
-        if keys[pygame.K_UP] or keys[pygame.K_KP8]:    return (0, -1)
-        if keys[pygame.K_DOWN] or keys[pygame.K_KP2]:  return (0, 1)
-        if keys[pygame.K_LEFT] or keys[pygame.K_KP4]:  return (-1, 0)
-        if keys[pygame.K_RIGHT] or keys[pygame.K_KP6]: return (1, 0)
+        for k, vec in self.input.move_keys(keys).items():
+            if keys[k] and 0 in vec:
+                return vec
         return None
 
     def _snapshot_player(self):
@@ -4767,6 +4906,113 @@ class Game:
     _CHAIN_CD    = (1.0, 0.82, 1.25)   # 단계별 쿨다운 배율
     _CHAIN_VAR   = ('slash1', 'slash2', 'finisher')
     _CHAIN_WINDOW_MS = 900
+
+    def _chapter_route_enabled(self):
+        return (1 <= self.floor <= 5 and not self._is_test_mode and not self._in_town
+                and not self._coop_dungeon and not self._survival_active
+                and not self._burning_active)
+
+    _CHAPTER_ROUTES = ('combat', 'treasure', 'recovery')
+
+    def _chapter_route_cost(self):
+        return max(1, math.ceil(self.player.max_hp * 0.25))
+
+    def _chapter_route_gold(self):
+        return 12 + self.floor * 4
+
+    def _chapter_route_pick(self, idx):
+        if self.state != 'chapter_route' or not 0 <= idx < 3:
+            return
+        p = self.player
+        cost = self._chapter_route_cost()
+        if idx == 1 and p.hp <= cost:
+            self.messages.append((t('route_need_hp'), 'warn'))
+            return
+        if idx == 1:
+            p.hp -= cost
+            p.gold += self._chapter_route_gold()
+        elif idx == 2:
+            p.hp = min(p.max_hp, p.hp + math.ceil(p.max_hp * 0.5))
+            p.stamina = p.stamina_max
+        # Complete previous route before assigning newly chosen route to next floor.
+        # Descent awards only once, and autosaves the destination before accepting input.
+        self._chapter_next_route = self._CHAPTER_ROUTES[idx]
+        self.state = 'playing'
+        self.messages.append((t('route_' + self._chapter_next_route), 'good'))
+        self._finish_door_descent()
+
+    def _handle_chapter_route_action(self, action):
+        typ = action['type']
+        if typ == 'use_item':
+            self._chapter_route_pick(action.get('slot', -1))
+        elif typ == 'move' and action.get('dx'):
+            self._chapter_route_cursor = (self._chapter_route_cursor + action['dx']) % 3
+        elif typ == 'confirm':
+            self._chapter_route_pick(self._chapter_route_cursor)
+
+    def _finish_door_descent(self):
+        self.audio.play('stairs')
+        if self._collapse_active:
+            self._resolve_collapse_escape()
+        if self.floor >= MAX_FLOOR:
+            self._records = update_records(self.floor, self._run_kills, self.player.gold)
+            if not self._records.get('game_cleared', False):
+                # ── 최초 999 클리어 → 마스터 정산 + 엔딩 크레딧 (세이브 유지) ──
+                self._record_theme_clear_for(self.floor)
+                self._check_game_complete()   # game_cleared=True, 보상 지급
+                self.messages.append((t('victory'), 'good'))
+                self._credits_scroll = 0.0
+                self.state = 'credits'
+                self.audio.play('levelup_big')
+            else:
+                # ── 엔들리스 심연: 999층 너머로 계속 하강 ──
+                self._grant_floor_clear_reward(self.floor)
+                self.floor += 1
+                self._abyss_reward()
+                self._start_fade(self._load_floor)
+        else:
+            # 테마 구간 경계를 넘으면(예: 50→51) 방금 완수한 테마 +1
+            if theme_index(self.floor + 1) > theme_index(self.floor):
+                self._record_theme_clear_for(self.floor)
+            self._grant_floor_clear_reward(self.floor)
+            self.floor += 1
+            if not self._is_test_mode:
+                self.achievements.check_floor(self.floor)
+            self._start_fade(self._load_floor)
+        if hasattr(self, '_chapter_next_route'):
+            self.player.chapter_route = self._chapter_next_route
+            self.player.chapter_route_floor = self.floor
+            del self._chapter_next_route
+            self._do_autosave(in_town=False)
+
+    def _apply_chapter_route(self):
+        """Apply encounter-only challenge to fresh/generated floor, never re-award immediate benefits."""
+        p = self.player
+        if (not self._chapter_route_enabled()
+                or getattr(p, 'chapter_route_floor', 0) != self.floor
+                or getattr(p, 'chapter_route', '') != 'combat'):
+            return
+        candidates = [e for e in self.dungeon.enemies if not e.is_prop and not e.flee]
+        for e in candidates:
+            e.max_hp = math.ceil(e.max_hp * 1.2)
+            e.hp = e.max_hp
+            e.attack = math.ceil(e.attack * 1.1)
+        if not self.dungeon.is_boss_floor and candidates:
+            from collections import deque
+            start = (p.x,p.y); dist = {start:0}; queue=deque([start])
+            while queue:
+                x,y=queue.popleft()
+                for nx,ny in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+                    if (nx,ny) not in dist and self.dungeon.is_walkable(nx,ny):
+                        dist[nx,ny]=dist[x,y]+1; queue.append((nx,ny))
+            reachable = [e for e in candidates if (e.x,e.y) in dist]
+            if not reachable:
+                return
+            target = min(reachable, key=lambda e:dist[(e.x,e.y)])
+            target.is_bounty = True
+            self._door_locked = True
+            self._gate = {'type': 'bounty', 'remaining': 1}
+            self.messages.append((t('route_guardian'), 'warn'))
 
     def _player_basic_attack(self):
         """Space: 커맨드 판정 → 3단 콤보 체인.
@@ -5411,6 +5657,13 @@ class Game:
                 self._try_enemy_drop(enemy, force=True)
         else:
             self._try_enemy_drop(enemy)
+        if (getattr(self, '_chapter_blessing_pending', False)
+                and self.floor == 1 and not self._coop_dungeon and not self._in_town
+                and not self._survival_active and not self._is_test_mode
+                and not enemy.flee and self.player.hp > 0 and self.state == 'playing'):
+            self._chapter_blessing_pending = False
+            self._chapter_cursor = 0
+            self.state = 'chapter_blessing'
 
     # ── 처치 연쇄 (몬스터·프롭 공용): 카운트 + 피치 래더 + 티어 배너 ──
     def _bump_kill_combo(self):
@@ -5436,6 +5689,36 @@ class Game:
             if self._survival_active:   # 아수라장: 티어 승급 임팩트 극대화
                 self._gold_flash_ms = 220
                 self._start_shake(6, 300)
+        # ── 무한 생존: 콤보 천장 돌파 '열광(FEVER)' ──────────────────
+        if self._survival_active:
+            self._fever_peak = max(self._fever_peak, self._combo_count)
+            if self._combo_count >= self._FEVER_COMBO:
+                # 열광 중엔 연쇄 창을 넓혀 폭주를 유지하기 쉽게(지속 보상)
+                self._combo_ms = self._FEVER_WINDOW_MS
+                if not self._fever_active:
+                    self._enter_fever()
+
+    def _enter_fever(self):
+        """열광 돌입 연출 — 20연쇄 순간을 '판이 뒤집히는' 스파이크로."""
+        self._fever_active = True
+        self._fever_pulse  = 0.0
+        self.animator.add(BannerAnim('FEVER!', (255, 120, 50),
+                                     y=112, size=38, duration_ms=1500))
+        self.animator.particles.emit_levelup(self.player.x, self.player.y)
+        self.animator.particles.emit_combo_tier(
+            self.player.x, self.player.y, (255, 140, 60))
+        self._gold_flash_ms = 320
+        self._start_shake(9, 460)
+        self.audio.play('levelup_big')
+        self.audio.play('tier_up')
+        self.juice.tier_up()
+
+    def _end_fever(self):
+        """연쇄가 끊겨 열광 종료."""
+        if not self._fever_active:
+            return
+        self._fever_active = False
+        self._fever_pulse  = 0.0
 
     # ── 프롭 파괴 (항아리/나무상자): 소소하지만 즉각적인 보상 ─────────
     def _on_prop_broken(self, prop):
@@ -5789,24 +6072,27 @@ class Game:
             self._grant_class_gear(cleared_floor)
         # 상급 직업(궁수·마법사) 해금: 전사 Lv20 · 20층 클리어
         self._check_class_unlock(cleared_floor)
+        if (self._chapter_route_enabled() and getattr(p, 'chapter_route_floor', 0) == cleared_floor
+                and getattr(p, 'chapter_route', '') == 'combat'):
+            p.gold += 10
+            self._skill_points += 2
+            self.messages.append((t('route_combat_paid'), 'good'))
+        if getattr(p, 'chapter_route_floor', 0) == cleared_floor:
+            p.chapter_route = ''
+            p.chapter_route_floor = 0
+        if cleared_floor == 5 and not self._coop_dungeon and not self._is_test_mode:
+            self.messages.append((t('chapter_clear'), 'good'))
+            self.messages.append((t('chapter_next'), 'info'))
+            self.animator.add(BannerAnim(t('chapter_clear'), (255, 220, 150),
+                                         y=104, size=14, duration_ms=2800))
 
     def _check_class_unlock(self, cleared_floor):
-        """직업 해금: 전사 Lv20·20층 → 궁수·마법사 / (직업무관) Lv30·40층 → 도끼맨."""
-        from core.save_load import (UNLOCK_LEVEL, UNLOCK_FLOOR, save_records)
+        """궁수·마법사는 기본 개방, 도끼맨은 5층 클리어 후 해금."""
+        from core.save_load import save_records
         if self._is_test_mode:
             return
         rec = self._records
-        if (not rec.get('classes_unlocked')
-                and self.player.char_class == 'warrior'
-                and self.player.level >= UNLOCK_LEVEL
-                and cleared_floor >= UNLOCK_FLOOR):
-            rec['classes_unlocked'] = True
-            save_records(rec)
-            self.messages.append((t('classes_unlocked_msg'), 'good'))
-            self.animator.add(BannerAnim(t('classes_unlocked_banner'),
-                                         (170, 130, 245), size=28))
-            self.audio.play('levelup_big')
-        # 도끼맨(4번째 클래스): 직업 무관 Lv30 + 40층 클리어 시 해금
+        # 도끼맨(4번째 클래스): 첫 수호자 격파 후 해금
         from core.save_load import AXEMAN_UNLOCK_LEVEL, AXEMAN_UNLOCK_FLOOR
         if (not rec.get('axeman_unlocked')
                 and self.player.level >= AXEMAN_UNLOCK_LEVEL
@@ -6121,7 +6407,7 @@ class Game:
             save_records(self._records)
         self._tut_queue.append({'key': key,
                                 'title': t('tut_' + key + '_title'),
-                                'body':  t('tut_' + key + '_body'),
+                                'body':  t('tut_stairs_body_chapter') if key=='stairs' and self._chapter_route_enabled() and self.floor<5 else (t('tut_' + key + '_body_wasd') if self.input.wasd_move and key in ('move','skill','attack') else t('tut_' + key + '_body')),
                                 'ms': self._TUT_MS})
         self.audio.play('menu_select')
 
@@ -7919,10 +8205,18 @@ class Game:
     def _wrap_text(self, text, font, max_w):
         """폭 기준 단순 줄바꿈 (한글은 글자 단위, 영문은 공백 우선)."""
         lines, cur = [], ''
-        for ch in text:
-            if font.size(cur + ch)[0] > max_w and cur:
-                lines.append(cur); cur = ch
-            else:
+        for word in text.split():
+            trial = (cur + ' ' + word).strip()
+            if font.size(trial)[0] <= max_w:
+                cur = trial
+                continue
+            if cur:
+                lines.append(cur)
+                cur = ''
+            for ch in word:
+                if cur and font.size(cur + ch)[0] > max_w:
+                    lines.append(cur)
+                    cur = ''
                 cur += ch
         if cur:
             lines.append(cur)
@@ -10434,7 +10728,9 @@ class Game:
                              (0, -2), (0, 2), (-2, 0), (2, 0)]:
                 wx, wy = bx + ddx, by + ddy
                 if (self.dungeon.in_bounds(wx, wy) and
-                        self.dungeon.tiles[wy][wx].tile_type == TileType.WALL):
+                        self.dungeon.tiles[wy][wx].tile_type == TileType.WALL and
+                        self.dungeon.is_walkable(bx+ddx//2 if abs(ddx)==2 else bx,
+                                                 by+ddy//2 if abs(ddy)==2 else by)):
                     self.dungeon.tiles[wy][wx] = Tile.door()
                     self.dungeon.stairs_pos = (wx, wy)
                     placed = True
@@ -10837,6 +11133,9 @@ class Game:
         self._survival_bonus    = 0
         self._surv_score_pulse  = 0.0
         self._surv_next_milestone = 1000
+        self._fever_active      = False
+        self._fever_peak        = 0
+        self._fever_pulse       = 0.0
 
         # 시드 고정 아레나(co-op·일일=전원 동일 지형), 그 외=랜덤. 레이아웃 6종.
         _aseed = getattr(self, '_survival_arena_seed', None)
@@ -11105,10 +11404,17 @@ class Game:
         if len(self.dungeon.enemies) > MAX_LIVE_ENEMIES * 2:
             self.dungeon.enemies = [e for e in self.dungeon.enemies if e.is_alive()]
 
+    _FEVER_COMBO     = 20      # 열광 돌입 연쇄 수(GODLIKE 티어와 동일선)
+    _FEVER_WINDOW_MS = 5500    # 열광 중 연쇄 창(기본 4000 → 연장, 지속 보상)
+    _FEVER_MULT_CAP  = 8.0     # 천장 돌파 배율 상한
+
     def _survival_combo_mult(self) -> float:
-        """콤보 연쇄 배율 — 킬 점수를 곱한다(연쇄가 뜨거울수록 폭발)."""
+        """콤보 연쇄 배율 — 킬 점수를 곱한다(연쇄가 뜨거울수록 폭발).
+        20연쇄(열광)부터는 천장 없이 연속 상승 → 고수의 폭주 구간 보상."""
         c = self._combo_count
-        if c >= 20: return 3.0
+        if c >= self._FEVER_COMBO:
+            # 20→3.0, 30→4.0, 50→6.0 … 최대 8.0 (킬마다 +0.1)
+            return min(self._FEVER_MULT_CAP, 3.0 + (c - self._FEVER_COMBO) * 0.1)
         if c >= 15: return 2.5
         if c >= 10: return 2.0
         if c >= 5:  return 1.5
@@ -11215,10 +11521,13 @@ class Game:
 
     def _handle_survival_upgrade_action(self, action):
         ty = action['type']
-        if ty == 'move' and action.get('dx'):
-            self._surv_cursor = (self._surv_cursor + action['dx']) % 3
+        if ty == 'use_item' and 0 <= action.get('slot', -1) < len(self._surv_choices):
+            self._surv_cursor = action['slot']
+            self._handle_survival_upgrade_action({'type':'confirm'})
+        elif ty == 'move' and action.get('dx'):
+            self._surv_cursor = (self._surv_cursor + action['dx']) % len(self._surv_choices)
             self.audio.play('menu_select')
-        elif ty in ('confirm', 'attack', 'interact'):
+        elif ty == 'confirm':
             uid = self._surv_choices[self._surv_cursor]
             self._survival_apply_upgrade(uid)
             self._survival_upgrades.append(uid)
@@ -11382,10 +11691,13 @@ class Game:
 
     def _handle_survival_augment_action(self, action):
         ty = action['type']
-        if ty == 'move' and action.get('dx'):
-            self._aug_cursor = (self._aug_cursor + action['dx']) % 3
+        if ty == 'use_item' and 0 <= action.get('slot', -1) < len(self._aug_choices):
+            self._aug_cursor = action['slot']
+            self._handle_survival_augment_action({'type': 'confirm'})
+        elif ty == 'move' and action.get('dx'):
+            self._aug_cursor = (self._aug_cursor + action['dx']) % len(self._aug_choices)
             self.audio.play('menu_select')
-        elif ty in ('confirm', 'attack', 'interact'):
+        elif ty == 'confirm':
             self._survival_apply_augment(self._aug_choices[self._aug_cursor])
             self.state = 'playing'
             if self._survival_coop and self.net is not None:
@@ -11599,6 +11911,7 @@ class Game:
             'score': self._survival_score,
             'level': reached_level,
             'stage': self._survival_stage,
+            'fever_peak': self._fever_peak,
             'daily': self._daily_active,
             'coop':  self._survival_coop,
             'mutator': (self._daily_mutator or {}).get('id') if self._daily_active else None,
@@ -11743,6 +12056,20 @@ class Game:
                                      start_level=self._survival_start_level)
             self.clock.tick()
 
+    def _survival_upgrade_card_rects(self):
+        bw,bh=460,200
+        bx=GAME_X+(GAME_W-bw)//2; by=GAME_Y+(GAME_H-bh)//2
+        cw,ch,gap=132,118,14
+        ox=bx+(bw-(cw*3+gap*2))//2
+        return [pygame.Rect(ox+i*(cw+gap),by+44,cw,ch) for i in range(3)]
+
+    def _gate_choice_card_rects(self):
+        bw,bh=360,180
+        bx=GAME_X+(GAME_W-bw)//2; by=GAME_Y+(GAME_H-bh)//2
+        cw,ch,gap=90,90,16
+        ox=bx+(bw-(cw*3+gap*2))//2
+        return [pygame.Rect(ox+i*(cw+gap),by+62,cw,ch) for i in range(3)]
+
     def _render_survival_upgrade(self):
         """업그레이드 드래프트 — 3장 중 1장 선택 (월드 위 오버레이)."""
         s = self.screen
@@ -11803,6 +12130,7 @@ class Game:
             (t('survival_stat_wave'),  str(f.get('wave', 0))),
             (t('survival_stat_time'),  f"{f.get('time', 0)}s"),
             (t('survival_stat_kills'), str(f.get('kills', 0))),
+            (t('survival_stat_combo'), f"{f.get('fever_peak', 0)}x"),
             (t('survival_stat_score'), str(f.get('score', 0))),
         ]
         for label, val in rows:
@@ -11898,6 +12226,156 @@ class Game:
             ry += rh
         hint = self.hud.font_sm.render(t('codex_hint'), True, (150, 160, 175))
         s.blit(hint, (GAME_X + (GAME_W - hint.get_width()) // 2, GAME_Y + GAME_H - 34))
+
+    def _draft_card_rects(self):
+        cw, ch, gap = 224, 250, 18
+        ox = GAME_X + (GAME_W - (cw * 3 + gap * 2)) // 2
+        return [pygame.Rect(ox + i * (cw + gap), GAME_Y + 118, cw, ch)
+                for i in range(3)]
+
+    _CHAPTER_CHOICES = ('blade', 'shield', 'swift')
+
+    def _chapter_pick(self, idx):
+        if self.state != 'chapter_blessing' or not 0 <= idx < 3:
+            return
+        p = self.player
+        if idx == 0:
+            p.attack += 3
+        elif idx == 1:
+            p.defense += 2
+            p.max_hp += 5
+            p.hp = p.max_hp
+        else:
+            p.move_speed += 0.20
+            p.attack_speed += 0.25
+        p.chapter_blessing_pending = False
+        self.messages.append((t('chapter_' + self._CHAPTER_CHOICES[idx]), 'good'))
+        self.state = 'playing'
+        self.audio.play('levelup')
+        self._do_autosave(in_town=False)
+
+    def _handle_chapter_blessing_action(self, action):
+        ty = action['type']
+        if ty == 'use_item':
+            self._chapter_pick(action.get('slot', -1))
+        elif ty == 'move' and action.get('dx'):
+            self._chapter_cursor = (self._chapter_cursor + action['dx']) % 3
+        elif ty == 'confirm':
+            self._chapter_pick(self._chapter_cursor)
+
+    def _chapter_intro_button(self):
+        return pygame.Rect(GAME_X + (GAME_W-260)//2, GAME_Y+410,260,48)
+
+    def _begin_chapter_intro(self):
+        if self.state != 'chapter_intro':
+            return
+        self.state = 'playing'
+        self._opening_wait_action = True
+        self._opening_grace_ms = 0.0
+        self.animator.add(BannerAnim(t('chapter_one'), (255,220,150), y=110,size=16,duration_ms=3000))
+        # The intro explains these actions; skip duplicative popups for this profile.
+        seen = self._records.setdefault('tutorial_seen', [])
+        for key in ('move','attack','skill'):
+            if key not in seen:
+                seen.append(key)
+        if not self._is_test_mode:
+            from core.save_load import save_records
+            save_records(self._records)
+        self.audio.play('menu_confirm')
+
+    def _render_chapter_intro(self):
+        screen = self.screen
+        overlay = pygame.Surface((GAME_W,GAME_H),pygame.SRCALPHA)
+        overlay.fill((5,9,17,242))
+        screen.blit(overlay,(GAME_X,GAME_Y))
+        # Show everything needed for the first fight before the world can advance.
+        title = self.hud.font_lg.render(t('chapter_one'),True,(249,222,153))
+        screen.blit(title,(GAME_X+(GAME_W-title.get_width())//2,GAME_Y+42))
+        story_lines=self._wrap_text(t('chapter_intro'),self.hud.font_md,GAME_W-140)
+        for j,line in enumerate(story_lines):
+            ls=self.hud.font_md.render(line,True,(216,223,234))
+            screen.blit(ls,(GAME_X+(GAME_W-ls.get_width())//2,GAME_Y+89+j*22))
+        rows = [
+            (t('intro_move_wasd' if self.input.wasd_move else 'intro_move_classic'),t('intro_move_label')),
+            ('SPACE',t('intro_attack_label')),
+            ('SHIFT+WASD' if self.input.wasd_move else 'W / A / S / D',t('intro_skill_label')),
+            ('1',t('intro_potion_label')),
+        ]
+        for j,(key,label) in enumerate(rows):
+            yy=GAME_Y+178+j*44
+            box=pygame.Rect(GAME_X+100,yy,204,34)
+            pygame.draw.rect(screen,(29,40,57),box,border_radius=5)
+            pygame.draw.rect(screen,(111,139,178),box,1,border_radius=5)
+            k=self.hud.font_sm.render(key,True,(240,221,174))
+            screen.blit(k,(box.centerx-k.get_width()//2,box.centery-k.get_height()//2))
+            for n,line in enumerate(self._wrap_text(label,self.hud.font_sm,GAME_W-350)[:2]):
+                ls=self.hud.font_sm.render(line,True,(219,227,239))
+                screen.blit(ls,(box.right+16,yy+4+n*17))
+        goal = self.hud.font_sm.render(t('intro_goal'),True,(247,212,133))
+        screen.blit(goal,(GAME_X+(GAME_W-goal.get_width())//2,GAME_Y+372))
+        b=self._chapter_intro_button()
+        pygame.draw.rect(screen,(92,73,36),b,border_radius=7)
+        pygame.draw.rect(screen,(236,198,101),b,2,border_radius=7)
+        label=self.hud.font_md.render(t('intro_begin'),True,(255,238,192))
+        screen.blit(label,(b.centerx-label.get_width()//2,b.centery-label.get_height()//2))
+        hint=self.hud.font_sm.render(t('intro_ready_hint'),True,(154,172,194))
+        screen.blit(hint,(GAME_X+(GAME_W-hint.get_width())//2,b.bottom+13))
+
+    def _render_chapter_route(self):
+        screen = self.screen
+        overlay = pygame.Surface((GAME_W, GAME_H), pygame.SRCALPHA)
+        overlay.fill((6, 10, 19, 244))
+        screen.blit(overlay, (GAME_X, GAME_Y))
+        for key, font, dy in (('route_title', self.hud.font_lg, 35),
+                               ('route_sub', self.hud.font_sm, 75),
+                               ('route_hint', self.hud.font_sm, GAME_H-34)):
+            surf = font.render(t(key), True, (245, 215, 157))
+            screen.blit(surf, (GAME_X + (GAME_W-surf.get_width())//2, GAME_Y+dy))
+        colors = ((232, 110, 95), (238, 197, 100), (111, 208, 168))
+        descs = (t('route_combat_desc'), t('route_treasure_desc', self._chapter_route_cost(), self._chapter_route_gold()), t('route_recovery_desc'))
+        for i,(key,rect,col,desc) in enumerate(zip(self._CHAPTER_ROUTES,self._draft_card_rects(),colors,descs)):
+            enabled = i != 1 or self.player.hp > self._chapter_route_cost()
+            if not enabled:
+                col = (99, 103, 112)
+                desc += ' / ' + t('route_need_hp')
+            pygame.draw.rect(screen,(29,35,47),rect,border_radius=10)
+            pygame.draw.rect(screen,col,rect,4 if i==self._chapter_route_cursor else 1,border_radius=10)
+            # arched door glyph with handle (pixel geometry, no imported art)
+            frame = pygame.Rect(rect.centerx-22,rect.y+15,44,65)
+            pygame.draw.rect(screen,col,frame,border_radius=15)
+            pygame.draw.rect(screen,(13,20,29),frame.inflate(-10,-10),border_radius=9)
+            pygame.draw.circle(screen,col,(frame.right-14,frame.centery+8),3)
+            title=self.hud.font_md.render(t('route_'+key),True,col)
+            screen.blit(title,(rect.centerx-title.get_width()//2,rect.y+88))
+            for j,line in enumerate(self._wrap_text(desc,self.hud.font_sm,rect.w-22)):
+                surf=self.hud.font_sm.render(line,True,(229,235,240))
+                screen.blit(surf,(rect.centerx-surf.get_width()//2,rect.y+126+j*19))
+            num=self.hud.font_md.render(str(i+1),True,col)
+            screen.blit(num,(rect.centerx-num.get_width()//2,rect.bottom-30))
+
+    def _render_chapter_blessing(self):
+        screen = self.screen
+        overlay = pygame.Surface((GAME_W, GAME_H), pygame.SRCALPHA)
+        overlay.fill((8, 10, 20, 236))
+        screen.blit(overlay, (GAME_X, GAME_Y))
+        for key, font, dy in (('chapter_blessing', self.hud.font_lg, 40),
+                              ('chapter_blessing_sub', self.hud.font_sm, 78),
+                              ('chapter_pick_hint', self.hud.font_sm, GAME_H-34)):
+            surf = font.render(t(key), True, (240, 215, 155))
+            screen.blit(surf, (GAME_X + (GAME_W-surf.get_width())//2, GAME_Y+dy))
+        colors = ((230, 125, 105), (130, 180, 235), (130, 225, 170))
+        for i, (key, rect, col) in enumerate(zip(self._CHAPTER_CHOICES, self._draft_card_rects(), colors)):
+            pygame.draw.rect(screen, (32, 36, 49), rect, border_radius=10)
+            pygame.draw.rect(screen, col, rect, 4 if i == self._chapter_cursor else 1, border_radius=10)
+            cx, cy = rect.centerx, rect.y+54
+            pygame.draw.polygon(screen, col, [(cx,cy-22),(cx+18,cy),(cx,cy+22),(cx-18,cy)])
+            title = self.hud.font_md.render(t('chapter_' + key), True, col)
+            screen.blit(title, (cx-title.get_width()//2, rect.y+88))
+            for j,line in enumerate(self._wrap_text(t('chapter_' + key + '_desc'),self.hud.font_sm,rect.w-24)):
+                surf=self.hud.font_sm.render(line,True,(230,235,245))
+                screen.blit(surf,(cx-surf.get_width()//2,rect.y+126+j*20))
+            num=self.hud.font_md.render(str(i+1),True,col)
+            screen.blit(num,(cx-num.get_width()//2,rect.bottom-35))
 
     def _render_survival_augment(self):
         """런 시작 증강 드래프트 — 기믹 강화 3장 중 1택(아레나 위 오버레이)."""
@@ -12019,18 +12497,40 @@ class Game:
             tier = self._combo_tier(self._combo_count)
             col = tier[2] if tier else (255, 190, 90)
             mult = self._survival_combo_mult()
-            ctxt = f"{self._combo_count} COMBO  ×{mult:.1f}"
+            fever = self._fever_active
+            # 열광: 사인 펄스로 색을 백열·화염색 사이에서 진동시켜 '타오르는' 느낌
+            if fever:
+                puls = 0.5 + 0.5 * math.sin(self._fever_pulse * 11.0)
+                col = (255,
+                       int(130 + 110 * puls),
+                       int(40 + 60 * puls))
+                ctxt = f"FEVER  {self._combo_count}  ×{mult:.1f}"
+            else:
+                ctxt = f"{self._combo_count} COMBO  ×{mult:.1f}"
             cbase = self._font_burning_big.render(ctxt, True, col)
-            cscale = 0.7 + min(self._combo_count, 30) * 0.02   # 0.7→1.3
+            cmax = 36 if fever else 30
+            cgrow = 0.025 if fever else 0.02
+            cscale = (0.7 + min(self._combo_count, cmax) * cgrow
+                      + (0.08 * puls if fever else 0.0))
             csurf = pygame.transform.rotozoom(cbase, 0, cscale)
             ccx = cx - csurf.get_width() // 2
             ccy = iy + 18
+            # 열광: 글자 뒤 화염색 글로우(가산 블렌드)로 번쩍임 강화
+            if fever:
+                glow = pygame.transform.rotozoom(
+                    self._font_burning_big.render(ctxt, True,
+                                                  (255, 90, 20)), 0, cscale * 1.14)
+                glow.set_alpha(int(90 + 90 * puls))
+                s.blit(glow, (cx - glow.get_width() // 2,
+                              ccy - (glow.get_height() - csurf.get_height()) // 2),
+                       special_flags=pygame.BLEND_ADD)
             csh = pygame.transform.rotozoom(
                 self._font_burning_big.render(ctxt, True, (20, 10, 0)), 0, cscale)
             s.blit(csh, (ccx + 2, ccy + 2))
             s.blit(csurf, (ccx, ccy))
-            # 잔여 타이머 바 (4초 창)
-            frac = max(0.0, min(1.0, self._combo_ms / 4000.0))
+            # 잔여 타이머 바 (열광은 연장된 창 기준)
+            window = self._FEVER_WINDOW_MS if fever else 4000.0
+            frac = max(0.0, min(1.0, self._combo_ms / window))
             bw = int(csurf.get_width() * frac)
             by = ccy + csurf.get_height() + 2
             pygame.draw.rect(s, (40, 30, 20),
@@ -12076,7 +12576,24 @@ class Game:
                 self.animator.add(HitFlashAnim(nx, ny, 0, (120, 200, 160)))
                 return
 
+    def _opening_enemy_ai_ready(self, dt):
+        # On fresh B1 only, no enemy timer advances until the player chooses
+        # their first meaningful action, then a finite 1.8s onboarding grace.
+        if self.floor != 1 or not self._chapter_route_enabled():
+            self._opening_wait_action = False
+            self._opening_grace_ms = 0.0
+            return True
+        if self.state == 'chapter_intro' or getattr(self,'_opening_wait_action',False):
+            return False
+        remaining = getattr(self,'_opening_grace_ms',0.0)
+        if remaining > 0:
+            self._opening_grace_ms = max(0.0, remaining-dt)
+            return False
+        return True
+
     def _update_enemies(self, dt):
+        if not self._opening_enemy_ai_ready(dt):
+            return
         # co-op 클라: 적 AI는 호스트 권위 → 로컬 시뮬 정지(스냅샷으로 갱신)
         if self._coop_is_client():
             return
@@ -12246,6 +12763,8 @@ class Game:
             self._draw_collapse_exit_arrow()
         if self._keys > 0 and not self._in_town:
             self._draw_key_badge()
+        self.hud.wasd_move = self.input.wasd_move
+        self.hud.compact_early = self._chapter_route_enabled()
         self.hud.render(self.screen, self.player, self.messages, self.floor,
                         self.dungeon, self.skills,
                         unlocked_combos=self._unlocked_combos,
@@ -12269,6 +12788,8 @@ class Game:
         # 던전 문 관문 진행 상태 (잠긴 동안만)
         if self._door_locked and self._gate is not None:
             self._draw_gate_status()
+        if self.state == 'playing' and self._chapter_route_enabled():
+            self._draw_chapter_objective()
         # 신규 유저 온보딩 팁 카드
         if self._tut_active is not None and self.state == 'playing':
             self._draw_tutorial()
@@ -12315,6 +12836,12 @@ class Game:
             self._render_survival_upgrade()
         elif self.state == 'survival_augment':
             self._render_survival_augment()
+        elif self.state == 'chapter_intro':
+            self._render_chapter_intro()
+        elif self.state == 'chapter_blessing':
+            self._render_chapter_blessing()
+        elif self.state == 'chapter_route':
+            self._render_chapter_route()
         elif self.state == 'survival_over':
             self._render_survival_over()
         elif self.state == 'fishing':
@@ -12602,6 +13129,10 @@ class Game:
     def _draw_tile(self, tile, x, y, lit):
         ts = TILE_SIZE; s = self._game_surf; tt = tile.tile_type
         th = self._theme
+        if self._chapter_route_enabled():
+            th = {**th, 'wall_lit': (44,53,72), 'wall_dim': (23,30,43),
+                  'wall_top':(72,81,101), 'wall_bot':(22,29,40),
+                  'floor_lit':(35,42,56), 'floor_dim':(19,25,36), 'floor_edge':(44,52,67)}
         if tt == TileType.WALL:
             col = th['wall_lit'] if lit else th['wall_dim']
             pygame.draw.rect(s, col, (x,y,ts,ts))
@@ -12647,7 +13178,14 @@ class Game:
         else:
             col = th['floor_lit'] if lit else th['floor_dim']
             pygame.draw.rect(s, col, (x,y,ts,ts))
-            if lit: pygame.draw.rect(s, th['floor_edge'], (x,y,ts,ts), 1)
+            if lit:
+                pygame.draw.rect(s, th['floor_edge'], (x,y,ts,ts), 1)
+                if self._chapter_route_enabled() and tt == TileType.FLOOR:
+                    # Small stable stone grain; no per-frame random flicker.
+                    shade = (40,47,62)
+                    px = 5 + ((x//ts*7+y//ts*3)%17)
+                    py = 7 + ((x//ts*3+y//ts*11)%17)
+                    pygame.draw.line(s,shade,(x+px,y+py),(x+px+3,y+py))
             if tt == TileType.STAIRS_DOWN:
                 sc = th['stairs_lit'] if lit else th['stairs_dim']
                 ccx, ccy = x+ts//2, y+ts//2
@@ -12773,6 +13311,30 @@ class Game:
         pygame.draw.polygon(s, (255, 245, 200), [(cx, cy - 8), (cx + 2, cy - 4),
                                                   (cx - 2, cy - 4)])
 
+    def _draw_chapter_objective(self):
+        p = self.player
+        if self.floor == 1 and getattr(self,'_opening_wait_action',False):
+            key = 'objective_ready'
+        elif self.floor == 1 and getattr(p,'chapter_blessing_pending',False):
+            key = 'objective_first'
+        elif self.floor == 5:
+            key = 'objective_boss' if self.dungeon.boss and self.dungeon.boss.is_alive() else 'objective_return'
+        elif getattr(p,'chapter_route','') == 'combat' and self._door_locked:
+            key = 'objective_combat'
+        else:
+            key = 'objective_door'
+        text = t(key)
+        font = self.hud.font_sm
+        surf = font.render(text, True, (245,219,158))
+        bx = GAME_X + 10; by = GAME_Y + 8
+        width = min(GAME_W-20, surf.get_width()+18)
+        pygame.draw.rect(self.screen, (13,20,32), (bx,by,width,24),border_radius=4)
+        pygame.draw.rect(self.screen, (133,112,79), (bx,by,width,24),1,border_radius=4)
+        self.screen.blit(surf,(bx+9,by+5))
+        controls = t('controls_wasd_hint' if self.input.wasd_move else 'controls_classic_hint')
+        hint = font.render(controls, True, (161,176,194))
+        self.screen.blit(hint, (GAME_X+GAME_W-hint.get_width()-10,GAME_Y+34))
+
     def _draw_map_labels(self):
         """상호작용 오브젝트/아이템에 작은 이름표(현지화). 적은 제외.
 
@@ -12794,7 +13356,9 @@ class Game:
                 tl = self.dungeon.tiles[wy][wx]
                 if not tl.visible:
                     continue
-                if tl.tile_type == TileType.ALTAR:
+                if tl.tile_type == TileType.DOOR and self._chapter_route_enabled():
+                    labels.append((wx, wy, t('objective_exit_label'), (255,218,127)))
+                elif tl.tile_type == TileType.ALTAR:
                     labels.append((wx, wy, t('label_box'), (255, 205, 90)))
                 elif tl.tile_type == TileType.LOCKED_DOOR:
                     labels.append((wx, wy, t('label_vault'), (245, 210, 90)))
@@ -13089,6 +13653,8 @@ class Game:
             (120, 60, 200),
             (160, 90, 255),
         ]
+        if self._chapter_route_enabled():
+            glow_colors = [(88,48,15),(144,85,24),(215,150,55),(255,219,138)]
         for i, gc in enumerate(glow_colors):
             r = round((5 - i) * pulse * 1.5)
             pygame.draw.circle(s, gc, (cx, cy + 4), max(1, r))
@@ -13435,6 +14001,7 @@ class Game:
                 draw_hp_bar(self._game_surf, x, y, enemy.hp, enemy.max_hp)
         # 공격 전조 '!' 마커 (회피 타이밍 안내)
         if telegraphing:
+            pygame.draw.rect(self._game_surf, (255,155,85), (x+1,y+1,ts-2,ts-2),2)
             mx = x + ts // 2
             my = y - (ts // 2 + 4 if enemy.is_boss else 2)
             _r(self._game_surf, (255, 220, 60), mx - 1, my - 9, 3, 6)

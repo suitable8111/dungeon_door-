@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.4.0 — Forgotten Doors & FEVER
+
+### The first chapter of Dungeon Door
+
+- **Chapter I: Forgotten Doors** — a new opening story, a safe controls introduction, immediate first combat, and the first guardian on B5. The second chapter begins on B6.
+- **Three memories** — defeat the first foe and choose a persistent blessing for that character: courage, protection, or wind.
+- **Choose your door** — on B1–4, enter a Trial (stronger foes, a marked target and a completion reward), trade health for Treasure, or recover in a Sanctuary. Door effects are stored with the save.
+- **More approachable opening** — tighter B1–5 layouts, no traps on B1–2, initial health potions, a balanced first guardian, visible objectives and fewer unavailable HUD rows. Archer and Mage open immediately; Axeman unlocks with the first guardian.
+- **Optional WASD control** — move with WASD, use skills with Shift+WASD and combo skills with Ctrl+WASD. Classic arrow movement and WASD skills remain available.
+- **Usability fixes** — class role descriptions, clearer potion and scroll labels, consistent pause clicks, and deliberate reward selection (1–3, click or arrows+Enter). Attack spam no longer chooses a reward. Character switching clears stale effects and skill state.
+- New chapter text is available in English and Korean; existing languages use English fallback for newly added story text.
+
+### FEVER: break the combo ceiling
+
+Endless Survival's kill chain no longer tops out. Chaining kills used to cap the score multiplier at ×3.0 (20 combo). Now that threshold ignites **FEVER**:
+- **Extended multiplier** — past 20 combo the multiplier keeps climbing (+0.1 per kill, up to ×8.0), so a hot streak pays off harder the longer you sustain it.
+- **FEVER state** — hitting 20 combo erupts with a banner, gold flash, and screen shake, and your combo window stretches (4.0s → 5.5s) so the blaze is easier to keep alive.
+- **Pulsing HUD** — during FEVER the combo meter burns, pulsing between white-hot and flame with an additive glow.
+- **Max combo on the results screen**, carried in the run snapshot (and surfaced for co-op/daily too). Fully localized in all 5 languages.
+
 ## v3.3.0 — Screen-clearing supply items
 
 Three powerful new consumables drop from Endless Survival supply crates to help you survive the swarm:

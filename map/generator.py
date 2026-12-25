@@ -102,7 +102,7 @@ def generate_dungeon(width, height, floor_level, enemy_data, item_data):
         _place_conveyors(dungeon, rooms)
 
     # 동적 위험: 트랩 + 압력판(모든 층) + 움직이는 벽(shift 테마)
-    if not is_boss_floor:
+    if not is_boss_floor and floor_level >= 3:
         _place_hazards(dungeon, rooms, floor_level)
 
     # 붕괴 제단: 보물을 챙기면 던전이 무너지는 탈출전 (비-보스, 5층 이상)
@@ -484,6 +484,17 @@ def _populate(dungeon, rooms, floor_level, enemy_data, is_boss_floor):
 
     enemy_pool = _enemy_pool(floor_level, dungeon.theme_index)
 
+    # A visible, low-threat first fight in the starting room; no spawn overlap.
+    if floor_level == 1:
+        start = rooms[0].center
+        options = [(start[0]+dx,start[1]+dy) for dx,dy in
+                   ((2,0),(-2,0),(0,2),(0,-2),(1,0),(-1,0),(0,1),(0,-1))]
+        for ex, ey in options:
+            if dungeon.is_walkable(ex, ey) and dungeon.tiles[ey][ex].tile_type == TileType.FLOOR:
+                data = _scale_enemy(enemy_data['rat'], floor_level)
+                data['key'] = 'rat'
+                dungeon.enemies.append(Enemy(ex, ey, data))
+                break
     pop_rooms = rooms[1:]
     if is_boss_floor and pop_rooms:
         boss_rooms = pop_rooms[:-1]
@@ -495,7 +506,7 @@ def _populate(dungeon, rooms, floor_level, enemy_data, is_boss_floor):
     for room in boss_rooms:
         used = set()
         # 3층부터는 빈 방이 나오지 않게 최소 1마리 보장
-        lo = 0 if floor_level <= 2 else 1
+        lo = 1
         count = random.randint(lo, min(4, 1 + floor_level // 3))
         for _ in range(count):
             ex = random.randint(room.x + 1, room.x + room.w - 2)
@@ -525,12 +536,18 @@ def _populate(dungeon, rooms, floor_level, enemy_data, is_boss_floor):
             dampen = max(0.55, min(1.0, 0.55 + (floor_level - 5) * 0.0225))
             bdata['hp']     = max(1, int(bdata['hp']     * dampen))
             bdata['attack'] = max(1, int(bdata['attack'] * dampen))
+        if floor_level == 5:
+            # First guardian is a readable encounter for a level 2–4 hero.
+            # Later guardians retain original scaling.
+            bdata['hp'] = max(65, int(bdata['hp'] * 0.60))
+            bdata['attack'] = max(5, int(bdata['attack'] * 0.55))
+            bdata['defense'] = min(3, bdata['defense'])
         bcx, bcy = boss_room.center
         boss = Enemy(bcx, bcy, bdata)
         dungeon.enemies.append(boss)
         dungeon.boss = boss
         guards = _enemy_pool(floor_level, theme_idx)
-        for _ in range(2):
+        for _ in range(1 if floor_level == 5 else 2):
             gx = random.randint(boss_room.x+1, boss_room.x+boss_room.w-2)
             gy = random.randint(boss_room.y+1, boss_room.y+boss_room.h-2)
             if (gx, gy) != (bcx, bcy):

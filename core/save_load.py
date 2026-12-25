@@ -74,7 +74,7 @@ def list_cards() -> list:
     return cards
 
 _DEFAULT_SETTINGS = {'bgm_vol': 0.5, 'sfx_vol': 0.8, 'fullscreen': False, 'language': 'en',
-                     'tips': True}
+                     'tips': True, 'control_layout': 'classic'}
 _DEFAULT_RECORDS  = {
     'best_floor': 0, 'best_kills': 0, 'best_gold': 0, 'total_runs': 0,
     # ── 정복 일지 / 마스터 정산 (교차-런 프로필) ──
@@ -83,7 +83,7 @@ _DEFAULT_RECORDS  = {
     'unlocked_titles': [],     # 해금 칭호 id 목록
     'active_title': '',        # 현재 표시 칭호 id
     'ng_plus': 0,              # New Game+ 회차 (골드 배율에 사용)
-    'classes_unlocked': False, # 궁수·마법사 해금 여부 (전사 Lv20·20층 달성 시)
+    'classes_unlocked': True,  # 궁수·마법사는 처음부터 선택 가능
     'axeman_unlocked': False,  # 도끼맨 해금 여부 (Lv30·40층 달성 시 — 4번째 클래스)
     'home_style': 0,           # 내 집 인테리어 스타일 (마을 커스터마이즈)
     'max_boss_floor': 0,       # 클리어한 최고 보스층 (내 집 전리품 진열용)
@@ -104,26 +104,20 @@ UNLOCK_LEVEL = 20
 UNLOCK_FLOOR = 20
 
 # 도끼맨은 4번째 클래스 — 더 높은 조건(직업 무관)
-AXEMAN_UNLOCK_LEVEL = 30
-AXEMAN_UNLOCK_FLOOR = 40
+AXEMAN_UNLOCK_LEVEL = 1
+AXEMAN_UNLOCK_FLOOR = 5
 
 
 def axeman_unlocked(records=None) -> bool:
     """도끼맨 생성 가능 여부 — 명시 플래그(axeman_unlocked)로만 판정.
-    어떤 캐릭터로든 Lv30 이상 + 40층 이상 클리어 시 해금된다."""
+    어떤 캐릭터로든 첫 수호자 격파 후 해금된다."""
     rec = records if records is not None else load_records()
-    return bool(rec.get('axeman_unlocked'))
+    return bool(rec.get('axeman_unlocked') or int(rec.get('max_boss_floor', 0)) >= AXEMAN_UNLOCK_FLOOR)
 
 
 def advanced_classes_unlocked(records=None) -> bool:
-    """궁수·마법사 생성 가능 여부 — 엄격 게이팅.
-
-    오직 명시 플래그(classes_unlocked)로만 판정한다. 이 플래그는 전사로
-    Lv20 이상 + 20층 이상 클리어를 달성했을 때(_check_class_unlock) 설정된다.
-    과거 best_floor 기록으로는 해금되지 않는다(구제 없음).
-    """
-    rec = records if records is not None else load_records()
-    return bool(rec.get('classes_unlocked'))
+    """궁수·마법사는 처음부터 선택 가능 (기존 프로필 포함)."""
+    return True
 
 
 # ── 세이브 ──────────────────────────────────────────────────────────
@@ -145,6 +139,9 @@ def save_game(player, floor, skill_mgr, unlocked_combos=None, skill_books=None,
             'attack': player.attack, 'defense': player.defense,
             'level': player.level, 'xp': player.xp, 'xp_next': player.xp_next,
             'gold': player.gold,
+            'chapter_route': getattr(player, 'chapter_route', ''),
+            'chapter_route_floor': int(getattr(player, 'chapter_route_floor', 0)),
+            'chapter_blessing_pending': bool(getattr(player, 'chapter_blessing_pending', False)),
             'enhance_stones': player.enhance_stones,
             'attack_speed': player.attack_speed,
             'evasion':      player.evasion,
