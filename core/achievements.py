@@ -12,6 +12,8 @@ import os
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 ACH_PATH = os.path.join(_BASE, '..', 'achievements.json')
+if os.environ.get("DD_PREVIEW_DATA_DIR"):
+    ACH_PATH = os.path.join(os.environ["DD_PREVIEW_DATA_DIR"], "achievements.json")
 
 # api_name: (달성 조건 설명용 메타. 표시명/설명은 lang.py의 ach_* 키 사용)
 #   stat: 카운터 이름, need: 임계값 — 카운터형 도전과제
@@ -103,6 +105,8 @@ class AchievementManager:
                 pass
 
     def _init_steam(self):
+        if os.environ.get("DD_PREVIEW_OFFLINE") == "1":
+            return None
         try:
             from steamworks import STEAMWORKS   # 미설치(dev)면 여기서 중단 — 파일 안 씀
             self._ensure_appid()

@@ -5,6 +5,7 @@ import sys
 import pygame
 
 from core.constants import *
+from core import prologue
 from core.camera import Camera
 from core.input_handler import InputHandler
 from core.animator import (Animator, LungeAnim, SlashAnim, HitFlashAnim, BoltAnim,
@@ -203,7 +204,7 @@ class Game:
         set_lang(self._settings.get('language', 'en'))
         flags = (pygame.FULLSCREEN | pygame.SCALED) if self._settings.get('fullscreen') else 0
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT), flags)
-        pygame.display.set_caption("Dungeon Door")
+        pygame.display.set_caption(os.environ.get("DD_PREVIEW_TITLE", "Dungeon Door"))
 
         self.clock    = pygame.time.Clock()
         self.input    = InputHandler()
@@ -547,6 +548,12 @@ class Game:
         # 멀티플레이 세션 (None=싱글). P1: 마을 co-op(대칭 상태 브로드캐스트).
         self.net = None
         # 메뉴 → co-op 시작 흐름 상태
+        self._prologue = None
+        self._echo_hint_ms = 0
+        self._echo_hint_cache_key = None
+        self._echo_hint_path = ()
+        self._memory_reward = None
+        self._memory_reward_axeman = False
         self._pending_net    = None   # (role, transport) — 캐릭터 선택 후 부착 대기
         self._mp_ip          = '127.0.0.1'
         self._mp_status      = None   # 멀티 페이지 상태 문구(연결 중/실패)
@@ -1734,6 +1741,7 @@ class Game:
             if self.player:
                 self.input.set_move_speed(self.player.total_move_speed)
             if self.state == 'playing':
+                self._echo_hint_ms = max(0, self._echo_hint_ms - dt)
                 self.skills.update(dt)
                 self._update_fortify(dt)
                 if self._arcane_window_ms > 0:
@@ -1824,6 +1832,8 @@ class Game:
                                   f"peers={self.net.tp.peers()}", flush=True)
             elif self.state == 'fishing':
                 self._update_fishing(dt)
+            if self._prologue is not None:
+                prologue.tick(self, dt)
             if self._mp_connecting:
                 self._mp_poll_connect()
             self.leaderboards.pump()   # Steam 리더보드 콜백 디스패치
@@ -2580,7 +2590,7 @@ class Game:
 
     def _do_autosave(self, in_town=False):
         """현재 상태 저장 (테스트 모드 제외). in_town=True면 재접속도 마을로."""
-        if self._is_test_mode:
+        if self._is_test_mode or self._prologue is not None:
             return
         save_game(self.player, self.floor, self.skills, self._unlocked_combos,
                   self._skill_books, self._skill_levels, self._skill_xp,
@@ -2611,6 +2621,12 @@ class Game:
     # ─────────────── 새 게임 / 불러오기 ──────────────────────────────
     def _reset_character_runtime(self):
         """Do not carry another slot's visual, skill or encounter transients."""
+        self._prologue = None
+        self._echo_hint_ms = 0
+        self._echo_hint_cache_key = None
+        self._echo_hint_path = ()
+        self._memory_reward = None
+        self._memory_reward_axeman = False
         self.animator = Animator()
         self.vfx_loot.clear()
         self.hud._gold_shown = None
@@ -2644,14 +2660,15 @@ class Game:
         self._reset_augments()
 
     def _new_game(self, char_class='warrior', char_name='Hero', slot=None,
-                  appearance=None):
+                  appearance=None, play_prologue=False, preserve_existing=False):
         if slot is not None:
             self._save_slot = slot
         self._char_class = char_class if char_class in CLASSES else 'warrior'
         self._char_name  = char_name or 'Hero'
         self._char_appearance = dict(appearance) if appearance else \
             {'skin': 0, 'hair': 0, 'haircol': 0}
-        delete_save(self._save_slot)
+        if not preserve_existing and not play_prologue:
+            delete_save(self._save_slot)
         self._reset_character_runtime()
         self.player = None
         self._skill_points = 0
@@ -2699,6 +2716,9 @@ class Game:
         self.messages.append((t('chapter_intro'), 'good'))
         self.messages.append((t('chapter_goal_wasd' if self.input.wasd_move else 'chapter_goal'), 'info'))
         self.state = 'playing'
+        if play_prologue and self.net is None and not self._pending_net and not self._is_test_mode:
+            prologue.start(self)
+            return
         self._maybe_begin_coop()   # co-op 대기 중이면 마을 진입 + 세션 부착
         if self._chapter_route_enabled():
             if self._settings.get('tips', True):
@@ -2884,6 +2904,8 @@ class Game:
         self.player  = Player.from_save(start[0], start[1], data['player'], self._item_data,
                                         char_class=self._char_class, char_name=self._char_name,
                                         appearance=self._char_appearance)
+        self.player.memory_journey = bool(data['player'].get('memory_journey', False))
+        self.player.memory_reclaimed = bool(data['player'].get('memory_reclaimed', False))
         self.player.chapter_blessing_pending = bool(data['player'].get('chapter_blessing_pending', False))
         self._chapter_blessing_pending = self.player.chapter_blessing_pending
         self.player.chapter_route = data['player'].get('chapter_route', '')
@@ -2907,11 +2929,16 @@ class Game:
         self.messages.append((t('floor_cont', self.floor), 'good'))
         self.state = 'playing'
         self._maybe_begin_coop()   # co-op 대기 중이면 마을 진입 + 세션 부착
+        if self.floor == 1 and self._chapter_route_enabled() and self.player.chapter_blessing_pending:
+            self._opening_wait_action = True
         # 마을에서 저장했다면 마을로 복귀(방금 만든 던전이 포탈 복귀 지점이 됨)
         if data.get('in_town') and not self._in_town and self.net is None:
             self._enter_town()
 
     def _load_floor(self, is_new_game=False):
+        self._echo_hint_ms = 0
+        self._echo_hint_cache_key = None
+        self._echo_hint_path = ()
         # 엔들리스(심연): 999 클리어 후엔 999 너머로 하강 허용
         if not self._records.get('game_cleared', False):
             self.floor = min(self.floor, MAX_FLOOR)
@@ -2996,6 +3023,11 @@ class Game:
         if self._chapter_route_enabled():
             self._respawn_max = 0  # finite early-floor encounters, no repeat challenge farming
             self._apply_chapter_route()
+        # The chapter payoff is a readable, one-time celebration after B5.
+        # The new floor and gained ranks have already been saved above.
+        if self.floor == 6 and self._memory_reward is not None:
+            self.state = 'memory_reward'
+
 
     def _emit_goblin_sparkle(self, enemy):
         """보물 고블린 주변 금색 반짝임 파티클 (순수 연출)."""
@@ -3391,6 +3423,12 @@ class Game:
                                        'survival_upgrade','gate_choice'))
 
     def _handle_events(self, dt):
+        if self.state == 'memory_reward':
+            prologue.reward_events(self, dt)
+            return
+        if self._prologue is not None:
+            prologue.events(self, dt)
+            return
         initial_state = self.state
         was_intro = self.state == 'chapter_intro'
         for event in pygame.event.get():
@@ -3476,6 +3514,13 @@ class Game:
                 if self.state == 'chapter_intro':
                     if event.key in (pygame.K_RETURN, pygame.K_SPACE):
                         self._begin_chapter_intro()
+                elif (event.key == pygame.K_h and self.state == 'playing'
+                        and self._chapter_route_enabled()
+                        and getattr(self.player, 'memory_journey', False)
+                        and not getattr(self.player, 'chapter_blessing_pending', False)):
+                    self._echo_hint_ms = 10000
+                    self._echo_hint_cache_key = None
+                    self.audio.play('menu_select')
                 elif self._mp_join_open:
                     self._handle_join_key(event.key, event.unicode)
                 elif self._chat_open:
@@ -3795,6 +3840,8 @@ class Game:
         """멀티플레이(beta) 페이지 진입 — 최근 접속 코드를 미리 채운다."""
         self.audio.play('menu_select')
         self._menu_page = 'multiplayer'
+        if os.environ.get('DD_PREVIEW_OFFLINE') == '1':
+            self._mp_status = prologue.loc('오프라인 프리뷰: 실제 멀티플레이 비활성', 'Offline preview: live multiplayer disabled')
         self._menu_settings_sel = 0
         recent = self._settings.get('mp_recent') or []
         if recent and not self._mp_ip:
@@ -3877,6 +3924,9 @@ class Game:
 
     def _begin_host(self):
         """소켓 호스트를 열고 초대 코드 생성 후 캐릭터 선택 화면으로."""
+        if os.environ.get('DD_PREVIEW_OFFLINE') == '1':
+            self._mp_status = prologue.loc('오프라인 프리뷰: 멀티플레이 연결 차단', 'Offline preview: live connection blocked')
+            return
         from net.socket_transport import SocketTransport, DEFAULT_PORT
         from net.invite import make_code, local_ip
         if self._mp_connecting:
@@ -3930,6 +3980,9 @@ class Game:
 
     def _begin_join(self):
         """초대 코드 또는 IP로 접속을 백그라운드 스레드에서 시도(UI 프리즈 방지)."""
+        if os.environ.get('DD_PREVIEW_OFFLINE') == '1':
+            self._mp_status = prologue.loc('오프라인 프리뷰: 멀티플레이 연결 차단', 'Offline preview: live connection blocked')
+            return
         import threading
         from net.socket_transport import DEFAULT_PORT
         from net.invite import parse_code, looks_like_code
@@ -4070,7 +4123,8 @@ class Game:
         self.audio.play('menu_confirm')
         self._new_game(char_class=self._create_class, char_name=name,
                        slot=self._create_slot,
-                       appearance=self._create_appearance())
+                       appearance=self._create_appearance(),
+                       play_prologue=not self._pending_net and self.net is None)
 
     def _create_cycle(self, delta):
         """현재 선택된 행의 값을 delta 방향으로 순환."""
@@ -4540,6 +4594,9 @@ class Game:
 
     def _mp_join_start(self):
         """입력한 코드/IP로 접속(백그라운드) — 성공 시 즉시 마을 co-op 세션 부착."""
+        if os.environ.get('DD_PREVIEW_OFFLINE') == '1':
+            self._mp_status = prologue.loc('오프라인 프리뷰: 멀티플레이 연결 차단', 'Offline preview: live connection blocked')
+            return
         import threading
         from net.socket_transport import DEFAULT_PORT
         from net.invite import parse_code, looks_like_code
@@ -4745,6 +4802,9 @@ class Game:
         if not self._in_town:
             self._tut('move')   # 첫 이동 → 기본 조작 안내
         nx, ny = self.player.x + dx, self.player.y + dy
+        if self._prologue is not None and self._prologue.door and (nx, ny) == prologue.DOOR:
+            prologue.loss(self)
+            return True
         if   dx > 0: self._facing = 'right'
         elif dx < 0: self._facing = 'left'
         elif dy > 0: self._facing = 'down'
@@ -4908,7 +4968,7 @@ class Game:
     _CHAIN_WINDOW_MS = 900
 
     def _chapter_route_enabled(self):
-        return (1 <= self.floor <= 5 and not self._is_test_mode and not self._in_town
+        return (self._prologue is None and 1 <= self.floor <= 5 and not self._is_test_mode and not self._in_town
                 and not self._coop_dungeon and not self._survival_active
                 and not self._burning_active)
 
@@ -5485,11 +5545,11 @@ class Game:
         self.audio.play('levelup')
 
     def _ach_unlock(self, api_name):
-        if not self._is_test_mode:
+        if not self._is_test_mode and self._prologue is None:
             self.achievements.unlock(api_name)
 
     def _ach_stat(self, stat, amount=1):
-        if not self._is_test_mode:
+        if not self._is_test_mode and self._prologue is None:
             self.achievements.add_stat(stat, amount)
 
     _LEVEL_ACH = ((99, 'ACH_LEVEL_99'), (80, 'ACH_LEVEL_80'), (60, 'ACH_LEVEL_60'),
@@ -5510,6 +5570,9 @@ class Game:
             self._ach_unlock('ACH_LIFE_MASTER')
 
     def _on_enemy_killed(self, enemy):
+        if self._prologue is not None:
+            prologue.kill(self, enemy)
+            return
         # 폭발 배럴: 파괴 시 범위 폭발 + 연쇄(보상 없음)
         if getattr(enemy, 'is_barrel', False):
             if enemy in self.dungeon.enemies:
@@ -6071,6 +6134,7 @@ class Game:
         if cleared_floor % 10 == 0:
             self._grant_class_gear(cleared_floor)
         # 상급 직업(궁수·마법사) 해금: 전사 Lv20 · 20층 클리어
+        had_axeman = bool(self._records.get('axeman_unlocked', False))
         self._check_class_unlock(cleared_floor)
         if (self._chapter_route_enabled() and getattr(p, 'chapter_route_floor', 0) == cleared_floor
                 and getattr(p, 'chapter_route', '') == 'combat'):
@@ -6080,6 +6144,27 @@ class Game:
         if getattr(p, 'chapter_route_floor', 0) == cleared_floor:
             p.chapter_route = ''
             p.chapter_route_floor = 0
+        if (cleared_floor == 5 and not self._coop_dungeon and not self._survival_active
+                and not self._is_test_mode and getattr(p, 'memory_journey', False)
+                and not getattr(p, 'memory_reclaimed', False)):
+            p.memory_reclaimed = True
+            # Each distinct equipped skill recovers one rank, not level 99 stats.
+            recovered = []
+            for sid in dict.fromkeys(self._equipped_skills.values()):
+                if sid in self._skill_levels:
+                    old = self._skill_levels[sid]
+                    new = min(SKILL_MAX_LEVEL, old + 1)
+                    self._skill_levels[sid] = new
+                    recovered.append((sid, old, new))
+            self._memory_reward = tuple(recovered)
+            self._memory_reward_axeman = not had_axeman and bool(self._records.get('axeman_unlocked', False))
+            p.stamina = p.stamina_max
+            self._apply_skill_level_cds()
+            self.messages.append((prologue.loc('첫 번째 큰 기억 회복! 장착 스킬 레벨 +1',
+                                               'Greater memory reclaimed! Equipped skills +1 rank'), 'good'))
+            self.animator.add(BannerAnim(prologue.loc('잃었던 힘 회복!', 'POWER RECLAIMED!'),
+                                         (255, 220, 150), y=132, size=20, duration_ms=3000))
+            self.audio.play('levelup_big')
         if cleared_floor == 5 and not self._coop_dungeon and not self._is_test_mode:
             self.messages.append((t('chapter_clear'), 'good'))
             self.messages.append((t('chapter_next'), 'info'))
@@ -6388,7 +6473,7 @@ class Game:
         # 테스트 모드에서도 표시(사용자가 test_main.py로 검수) — 단, seen 저장은 하지 않아
         # 매 실행마다 새로 볼 수 있다(_tut의 save_records가 test 모드에선 스킵됨).
         # 던전/마을/향후 신규 모드 어디서든 동작 — 장소로 막지 않는다.
-        return (self._settings.get('tips', True)
+        return (self._prologue is None and self._settings.get('tips', True)
                 and not self._coop_dungeon
                 and self.player is not None)
 
@@ -6468,7 +6553,7 @@ class Game:
         """플레이어 위치 기준 시야 갱신 — 시야 반경(장비) 반영 + 진실의 시야면 전체 공개."""
         if self.player is None or self.dungeon is None:
             return
-        if self.player.full_vision:
+        if self._prologue is not None or self.player.full_vision:
             self.dungeon.reveal_all()
         else:
             self.dungeon.update_visibility(self.player.x, self.player.y,
@@ -12577,6 +12662,8 @@ class Game:
                 return
 
     def _opening_enemy_ai_ready(self, dt):
+        if self._prologue is not None:
+            return self._prologue.started
         # On fresh B1 only, no enemy timer advances until the player chooses
         # their first meaningful action, then a finite 1.8s onboarding grace.
         if self.floor != 1 or not self._chapter_route_enabled():
@@ -12678,6 +12765,11 @@ class Game:
                     self.animator.add(HitFlashAnim(self.player.x, self.player.y, 0, (80, 130, 255)))
                 elif skill == 'fear':
                     self.animator.add(HitFlashAnim(self.player.x, self.player.y, 0, (255, 200, 50)))
+
+        if self._prologue is not None:
+            if not self.player.is_alive():
+                prologue.loss(self)
+            return
 
         if (not self.player.is_alive() and self.state == 'playing'
                 and self._coop_dungeon and self.net is not None
@@ -12836,6 +12928,8 @@ class Game:
             self._render_survival_upgrade()
         elif self.state == 'survival_augment':
             self._render_survival_augment()
+        elif self.state == 'memory_reward':
+            prologue.draw_reward(self)
         elif self.state == 'chapter_intro':
             self._render_chapter_intro()
         elif self.state == 'chapter_blessing':
@@ -12926,6 +13020,8 @@ class Game:
         if self._survival_active and self.state == 'playing':
             self._draw_survival_hud()
 
+        if self._prologue is not None:
+            prologue.draw(self)
         pygame.display.flip()
 
     def _render_dungeon(self):
@@ -12940,6 +13036,9 @@ class Game:
                 sx, sy = tx*TILE_SIZE, ty*TILE_SIZE
                 if tile.visible:    self._draw_tile(tile, sx, sy, True)
                 elif tile.explored: self._draw_tile(tile, sx, sy, False)
+
+        if self._prologue is not None:
+            prologue.draw_arena(self,cx,cy)
 
         for item in self.dungeon.items:
             if self.dungeon.tiles[item.y][item.x].visible:
@@ -13001,6 +13100,8 @@ class Game:
         if self._fortify_effect and self._fortify_effect.alive:
             self._fortify_effect.draw_below(self._game_surf, px, py)
 
+        if self._prologue is not None:
+            prologue.draw_aura(self,px,py)
         self._draw_player_sprite(px, py)
 
         # 멀티플레이: 원격 플레이어(다른 접속자) — 마을·co-op던전
@@ -13326,7 +13427,10 @@ class Game:
         text = t(key)
         font = self.hud.font_sm
         surf = font.render(text, True, (245,219,158))
-        bx = GAME_X + 10; by = GAME_Y + 8
+        boss_bar = (self.dungeon.is_boss_floor and self.dungeon.boss
+                    and self.dungeon.boss.is_alive())
+        # The boss HP bar occupies the original top-left objective row.
+        bx = GAME_X + 10; by = GAME_Y + (46 if boss_bar else 8)
         width = min(GAME_W-20, surf.get_width()+18)
         pygame.draw.rect(self.screen, (13,20,32), (bx,by,width,24),border_radius=4)
         pygame.draw.rect(self.screen, (133,112,79), (bx,by,width,24),1,border_radius=4)
@@ -13334,6 +13438,15 @@ class Game:
         controls = t('controls_wasd_hint' if self.input.wasd_move else 'controls_classic_hint')
         hint = font.render(controls, True, (161,176,194))
         self.screen.blit(hint, (GAME_X+GAME_W-hint.get_width()-10,GAME_Y+34))
+        if getattr(p, 'memory_journey', False) and not getattr(p, 'memory_reclaimed', False):
+            goal = font.render(prologue.loc('B5: 장착 스킬 +1', 'B5: Reclaim +1 skill rank'),
+                               True, (255,207,104))
+            rg=pygame.Rect(GAME_X+GAME_W-goal.get_width()-20,GAME_Y+54,goal.get_width()+12,22)
+            pygame.draw.rect(self.screen,(24,18,39),rg,border_radius=4)
+            pygame.draw.rect(self.screen,(125,89,164),rg,1,border_radius=4)
+            self.screen.blit(goal,(rg.x+6,rg.y+4))
+        if (getattr(p, 'memory_journey', False) and not getattr(p, 'chapter_blessing_pending', False)):
+            prologue.draw_echo(self)
 
     def _draw_map_labels(self):
         """상호작용 오브젝트/아이템에 작은 이름표(현지화). 적은 제외.

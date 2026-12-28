@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - 'v*'
+    # Verification branches build artifacts only; deploy remains tag-only.
+    branches:
+      - 'release/v*-verify'
   workflow_dispatch:
 
 jobs:
@@ -24,6 +27,16 @@ jobs:
       - name: Install dependencies
         run: |
           pip install pygame-ce pyinstaller pillow
+
+      - name: Verify game source
+        env:
+          DD_PREVIEW_OFFLINE: '1'
+          DD_NO_BGM: '1'
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python tools/test_prologue.py
+          python tools/test_echo_guidance.py
 
       # ── Steam 도전과제 연동 (App ID 4718470) — 실패해도 빌드는 계속 ──
       - name: Install SteamworksPy (optional)
@@ -80,6 +93,13 @@ jobs:
             Write-Error "game.exe NOT FOUND"; exit 1
           }
 
+      - name: Run packaged executable (isolated smoke)
+        run: |
+          $env:DD_SMOKE_LOG = Join-Path $env:RUNNER_TEMP 'dd-windows-smoke.txt'
+          $proc = Start-Process -FilePath 'dist\DungeonDoor\game.exe' -ArgumentList '--smoke-test' -WorkingDirectory (Get-Location) -Wait -PassThru
+          if (Test-Path $env:DD_SMOKE_LOG) { Get-Content $env:DD_SMOKE_LOG }
+          if ($proc.ExitCode -ne 0 -or -not (Test-Path $env:DD_SMOKE_LOG)) { throw "Packaged smoke failed: $($proc.ExitCode)" }
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -118,6 +138,17 @@ jobs:
         run: |
           pip install pygame-ce pyinstaller pillow
 
+      - name: Verify game source
+        env:
+          DD_PREVIEW_OFFLINE: '1'
+          DD_NO_BGM: '1'
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python tools/test_prologue.py
+          python tools/test_chapter_redesign.py
+          python tools/test_echo_guidance.py
+
       # steamworks 파이썬 패키지가 있어야 spec이 번들에 포함(도전과제/리더보드).
       # 네이티브 dylib(SteamworksPy.dylib/libsteam_api.dylib)은 steam_libs/에 커밋됨.
       - name: Install SteamworksPy (optional)
@@ -134,9 +165,18 @@ jobs:
           print('icon.icns generated OK')
           "
 
+      - name: Resolve game version
+        id: version
+        run: |
+          VERSION="$(python -c 'from core.constants import VERSION; print(VERSION)')"
+          if [[ "${GITHUB_REF}" == refs/tags/* && "${GITHUB_REF_NAME}" != "v${VERSION}" ]]; then
+            echo "Tag and game version mismatch"; exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
       - name: Build with PyInstaller
         env:
-          GAME_VERSION: ${{ github.ref_name }}
+          GAME_VERSION: ${{ steps.version.outputs.version }}
         run: |
           pyinstaller game.spec --clean --noconfirm --log-level WARN
 
@@ -145,23 +185,30 @@ jobs:
           ls dist/
           test -x dist/DungeonDoor.app/Contents/MacOS/game && echo "DungeonDoor.app OK"
 
+      - name: Run packaged app (isolated smoke)
+        run: |
+          export DD_SMOKE_LOG="$RUNNER_TEMP/dd-macos-smoke.txt"
+          dist/DungeonDoor.app/Contents/MacOS/game --smoke-test || { cat "$DD_SMOKE_LOG" || true; exit 1; }
+          test -f "$DD_SMOKE_LOG"
+          cat "$DD_SMOKE_LOG"
+
       # ditto: 실행 권한/심볼릭 링크 보존 zip (upload-artifact는 권한을 잃음)
       - name: Zip app bundle
         run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/DungeonDoor.app DungeonDoor-mac-${{ github.ref_name }}.zip
+          ditto -c -k --sequesterRsrc --keepParent dist/DungeonDoor.app DungeonDoor-mac-v${{ steps.version.outputs.version }}.zip
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: DungeonDoor-macOS
-          path: DungeonDoor-mac-${{ github.ref_name }}.zip
+          path: DungeonDoor-mac-v${{ steps.version.outputs.version }}.zip
           retention-days: 30
 
       - name: Attach to Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: DungeonDoor-mac-${{ github.ref_name }}.zip
+          files: DungeonDoor-mac-v${{ steps.version.outputs.version }}.zip
           generate_release_notes: true
 
   # ─── Steam 자동 업로드 (secrets 설정 시에만 동작) ─────────────────────

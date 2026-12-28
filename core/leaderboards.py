@@ -18,6 +18,8 @@ import os
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 LB_PATH = os.path.join(_BASE, '..', 'leaderboards.json')
+if os.environ.get("DD_PREVIEW_DATA_DIR"):
+    LB_PATH = os.path.join(os.environ["DD_PREVIEW_DATA_DIR"], "leaderboards.json")
 
 # name(=Steam API 이름): 메타. label=lang 키, cls=직업 필터(없으면 전체)
 # 순서 = UI 탭 순서.
@@ -141,6 +143,8 @@ class LeaderboardManager:
 
     # ── Steam (옵셔널, 콜백 기반) ─────────────────────────────────────
     def _init_steam(self):
+        if os.environ.get("DD_PREVIEW_OFFLINE") == "1":
+            return None
         try:
             from steamworks import STEAMWORKS
             sw = STEAMWORKS()

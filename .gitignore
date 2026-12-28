@@ -61,3 +61,7 @@ build/
 
 # local leaderboard best scores (per user)
 leaderboards.json
+
+# Isolated prologue preview local data and QA screenshots/videos: never commit.
+/preview-data/
+/qa/

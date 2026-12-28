@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.5.0 — Echoes of Lost Power / 잊힌 힘의 메아리
+
+### English
+
+- **A playable prologue** — new solo characters begin in a Lv.99 memory arena. Try upgraded skills, combinations and ultimates against three waves before the sealed door strips away the borrowed power.
+- **Start again as your own hero** — the character name, class and appearance are retained, but the normal Lv.1 adventure begins with clean stats, inventory, experience and progress. Memory kills and rewards never carry into the campaign.
+- **Optional memory guide** — after the first blessing, press H for a brief path cue to the next door, marked foe or first guardian. The map remains hidden until explored.
+- **A first-chapter milestone** — clear the B5 guardian and exit to restore up to one rank in each equipped skill. A dedicated reward screen shows the changes, any newly unlocked Axeman class and your next guardian on B10.
+- **Choose how you start** — skip the memory with F, or pause to return to the title. Existing saves continue normally; co-op, Daily Challenge and Endless Survival retain their existing start flow.
+- New prologue and chapter reward text is localized in English and Korean, with English fallback for other supported languages.
+
+### 한국어
+
+- **직접 플레이하는 프롤로그** — 새 싱글 캐릭터는 Lv.99의 기억 속 투기장에서 시작합니다. 세 차례의 몬스터 웨이브에서 강화 스킬·조합·궁극기를 체험하고, 봉인된 문에서 빌려온 힘을 잃게 됩니다.
+- **나만의 영웅으로 재기** — 이름·직업·외형은 유지하면서 능력치·소지품·경험치·진행도를 일반 Lv.1 상태로 초기화합니다. 기억 속 처치나 보상은 본편에 이월되지 않습니다.
+- **선택형 메아리 길잡이** — 첫 축복 이후 H키로 다음 문·표식 적·첫 수호자 방향을 잠시 확인할 수 있습니다. 탐험하지 않은 지도는 그대로 가려집니다.
+- **제1장의 첫 보상** — B5 수호자를 격파하고 출구를 통과하면 장착 스킬마다 상한 내에서 1레벨을 되찾습니다. 보상 화면에서 실제 상승치, 새 도끼맨 해금 여부, B10 다음 목표를 확인합니다.
+- **시작 방식 선택** — F키로 기억 전투를 건너뛰거나 일시정지 메뉴에서 타이틀로 돌아갈 수 있습니다. 기존 저장은 평소처럼 이어지며 협동·일일 도전·무한 생존 시작 방식은 유지됩니다.
+- 신규 프롤로그·보상 화면은 한국어 및 영어로 지원되며, 기타 지원 언어는 영어로 표시됩니다.
+
 ## v3.4.0 — Forgotten Doors & FEVER
 
 ### The first chapter of Dungeon Door

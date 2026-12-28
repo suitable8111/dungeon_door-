@@ -63,6 +63,7 @@ a = Analysis(
         'pygame.image',
         'pygame.transform',
         'core.game',
+        'core.prologue',
         'core.skills',
         'core.input_handler',
         'core.lang',

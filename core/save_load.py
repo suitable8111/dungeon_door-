@@ -5,6 +5,10 @@ import sys
 
 
 def _get_data_dir():
+    if os.environ.get("DD_PREVIEW_DATA_DIR"):
+        base = os.path.abspath(os.environ["DD_PREVIEW_DATA_DIR"])
+        os.makedirs(base, exist_ok=True)
+        return base
     if getattr(sys, 'frozen', False):
         if sys.platform == 'darwin':
             base = os.path.expanduser('~/Library/Application Support/DungeonDoor')
@@ -142,6 +146,8 @@ def save_game(player, floor, skill_mgr, unlocked_combos=None, skill_books=None,
             'chapter_route': getattr(player, 'chapter_route', ''),
             'chapter_route_floor': int(getattr(player, 'chapter_route_floor', 0)),
             'chapter_blessing_pending': bool(getattr(player, 'chapter_blessing_pending', False)),
+            'memory_journey': bool(getattr(player, 'memory_journey', False)),
+            'memory_reclaimed': bool(getattr(player, 'memory_reclaimed', False)),
             'enhance_stones': player.enhance_stones,
             'attack_speed': player.attack_speed,
             'evasion':      player.evasion,
