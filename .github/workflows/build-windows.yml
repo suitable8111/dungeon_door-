@@ -121,7 +121,7 @@ jobs:
 
   # ─── macOS 빌드 (Apple Silicon) ──────────────────────────────────────
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-15  # Standard Apple Silicon runner; pin the OS image for reproducible builds
     permissions:
       contents: write
 
