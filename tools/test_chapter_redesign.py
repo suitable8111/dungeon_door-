@@ -83,12 +83,20 @@ def run():
             g._process({'type':'move','dx':dx,'dy':dy})
         def move_to(target):
             for nx,ny in path_to(target):
-                for _ in range(100):
+                # B5 guardian now takes more than 100 synthetic move-attacks.
+                # Preserve a hard cap plus a no-progress guard; this fixture tests
+                # route/reward state, not the duration of the boss encounter.
+                no_progress=0
+                for _ in range(400):
                     if (g.player.x,g.player.y)==(nx,ny):break
                     if g.state!='playing' or g._is_fading:return
                     dx,dy=nx-g.player.x,ny-g.player.y
                     assert abs(dx)+abs(dy)==1
+                    before=(g.player.x,g.player.y,tuple((id(e),e.hp) for e in g.dungeon.enemies if e.is_alive()))
                     step(dx,dy)
+                    after=(g.player.x,g.player.y,tuple((id(e),e.hp) for e in g.dungeon.enemies if e.is_alive()))
+                    no_progress=0 if before!=after else no_progress+1
+                    assert no_progress<20,('no progress',g.floor,nx,ny)
                 else:raise AssertionError(('stuck',g.floor,nx,ny))
         def defeat(enemy):
             for _ in range(120):

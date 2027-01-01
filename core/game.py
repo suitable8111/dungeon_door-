@@ -30,7 +30,7 @@ from core.net_stub import NetworkManager, build_user_profile
 from map.theme import theme_index
 from core.lang import t, set_lang
 from core.combat import roll_damage
-from map.generator import generate_dungeon
+from map.generator import generate_dungeon, introduce_chapter_encounter
 from map.tile import Tile, TileType, CONVEYOR_DIR
 from map.theme import get_theme, is_new_theme, MAX_FLOOR, theme_fx
 from entities.player import Player
@@ -296,6 +296,8 @@ class Game:
         self._atk_variant:     str   = 'slash1'  # 현재 공격 포즈 변형
         self._chain_step:      int   = 0         # 3단 콤보 단계 (0/1/2)
         self._chain_window_ms: float = 0.0       # 체인 유지 잔여 시간
+        self._skill_link_hits = 0
+        self._skill_link_ms = 0.0
         self._cancel_bonus_ms: float = 0.0       # 드라이브 캔슬 데미지 보너스 창
         self._cbm_primed_ms:   float = 0.0       # 석궁 마스터 회피 장전(다음 1타 확정 크리+기절)
         self._cbm_primed_stun: int   = 1200
@@ -1650,6 +1652,10 @@ class Game:
                 self._chain_window_ms = max(0.0, self._chain_window_ms - dt)
                 if self._chain_window_ms == 0:
                     self._chain_step = 0
+            if self._skill_link_ms > 0:
+                self._skill_link_ms = max(0.0, self._skill_link_ms - dt)
+                if self._skill_link_ms == 0:
+                    self._skill_link_hits = 0
             # co-op 증강 드래프트 자동선택 — 방치 시 랜덤 확정(파트너 대기 방지)
             if (self._survival_coop and self.state == 'survival_augment'
                     and self._surv_draft_timer_ms > 0):
@@ -1672,12 +1678,14 @@ class Game:
                 if self._infinite_sp_ms > 0:
                     self._infinite_sp_ms = max(0.0, self._infinite_sp_ms - dt)
                     self.player.stamina = self.player.stamina_max
-                # 스태미나: 마지막 소모 후 0.9초 지나면 초당 22 회복
+                # 메인 던전은 적중으로 SP를 얻고, 전투에서 벗어나면 천천히 회복.
+                # 무한 생존과 프롤로그의 기존 자원 순환과 밸런스는 유지한다.
                 elif self._stamina_delay_ms > 0:
                     self._stamina_delay_ms = max(0.0, self._stamina_delay_ms - dt)
-                else:
-                    self.player.stamina = min(self.player.stamina_max,
-                                              self.player.stamina + dt * 0.022)
+                elif self._legacy_sp_policy() or self._atk_cd_timer <= 0:
+                    self.player.stamina = min(
+                        self.player.stamina_max,
+                        self.player.stamina + dt * (0.022 if self._legacy_sp_policy() else 0.016))
                 # 궁수 궁극기 "화살 바람개비": 30초간 주기적으로 회전 사격
                 if self._windmill_ms > 0:
                     self._windmill_ms = max(0.0, self._windmill_ms - dt)
@@ -2242,6 +2250,7 @@ class Game:
                 self._summons.append(Summon(sx, sy, ms, power_mul))
                 self.animator.particles.emit_heal(sx, sy)
                 placed += 1
+        return placed
 
     def _update_summons(self, dt):
         for s in self._summons:
@@ -2637,6 +2646,7 @@ class Game:
         for attr in ('_hitstop_ms','_hurt_flash_ms','_punch_zoom_ms','_gold_flash_ms',
                      '_white_flash_ms','_slowmo_ms','_quest_clear_ms','_atk_cd_timer',
                      '_atk_phase','_atk_timer','_chain_step','_chain_window_ms',
+                     '_skill_link_hits','_skill_link_ms',
                      '_cancel_bonus_ms','_cbm_primed_ms','_archer_deadeye_ms',
                      '_windmill_ms','_windmill_tick_ms','_stamina_delay_ms',
                      '_infinite_sp_ms','_breaker_cheap_sp_ms','_combo_count','_combo_ms',
@@ -2660,7 +2670,8 @@ class Game:
         self._reset_augments()
 
     def _new_game(self, char_class='warrior', char_name='Hero', slot=None,
-                  appearance=None, play_prologue=False, preserve_existing=False):
+                  appearance=None, play_prologue=False, preserve_existing=False,
+                  prologue_warmup=True):
         if slot is not None:
             self._save_slot = slot
         self._char_class = char_class if char_class in CLASSES else 'warrior'
@@ -2717,7 +2728,7 @@ class Game:
         self.messages.append((t('chapter_goal_wasd' if self.input.wasd_move else 'chapter_goal'), 'info'))
         self.state = 'playing'
         if play_prologue and self.net is None and not self._pending_net and not self._is_test_mode:
-            prologue.start(self)
+            prologue.start(self, warmup=prologue_warmup)
             return
         self._maybe_begin_coop()   # co-op 대기 중이면 마을 진입 + 세션 부착
         if self._chapter_route_enabled():
@@ -2730,7 +2741,7 @@ class Game:
                 self.animator.add(BannerAnim(t('chapter_one'), (255,220,150), y=110,size=16,duration_ms=3000))
 
     # ─────────────── 테스트 모드 ──────────────────────────────────────
-    def start_test_mode(self, floor: int = 1, char_class='warrior'):
+    def start_test_mode(self, floor: int = 1, char_class='warrior', *, balance_level=None, boss_start=False):
         """python3 main.py -test [층수] 로 호출 — 최대 스탯으로 지정 층 시작."""
         self._is_test_mode    = True
         # 기록/창고를 격리된 *_test.json 으로 (실제 세이브 오염 없이 일지/정산 시험)
@@ -2754,21 +2765,39 @@ class Game:
         self.skills           = SkillManager()
         self._run_kills       = 0
         # 모든 스킬 최대 레벨, 조합 스킬 전체 해금
-        self._skill_levels    = {sid: SKILL_MAX_LEVEL for sid in ALL_SKILL_DEFS}
+        self._skill_levels    = {sid: (1 if balance_level is not None else SKILL_MAX_LEVEL) for sid in ALL_SKILL_DEFS}
         self._skill_xp        = {sid: 0 for sid in ALL_SKILL_DEFS}
         self._equipped_skills = default_equipped_for(self._char_class)
         self._apply_subclass_equips()
         self._skill_enchants  = {
-            sid: {'power': ENCHANT_MAX_LEVEL, 'haste': ENCHANT_MAX_LEVEL,
-                  'efficiency': ENCHANT_MAX_LEVEL, 'arcane': ENCHANT_MAX_LEVEL}
+            sid: {k: (0 if balance_level is not None else ENCHANT_MAX_LEVEL)
+                  for k in ('power', 'haste', 'efficiency', 'arcane')}
             for sid in ALL_SKILL_DEFS
         }
         self._unlocked_combos = set(COMBO_SKILL_DEFS.keys())
         self._skill_books     = set(COMBO_SKILL_DEFS.keys())
-        self._load_floor(is_new_game=True)
+        self._load_floor(is_new_game=True, guardian_entry_level=(balance_level if balance_level is not None else 8))
         self._apply_skill_level_cds()
-        # 플레이어 최대 스탯 적용
+        # Normal level-up curve for targeted, isolated balance QA.
         p = self.player
+        if balance_level is not None:
+            while p.level < max(1, min(99, int(balance_level))):
+                p._level_up()
+            self._unlocked_combos = set()
+            self._skill_books = set()
+            self._skill_points = 0
+            self.state = 'playing'
+            if boss_start and self.dungeon.boss:
+                b = self.dungeon.boss
+                candidates = [(b.x+dx,b.y+dy) for dx,dy in ((-3,0),(3,0),(0,-3),(0,3),(-2,0),(2,0),(0,-2),(0,2),(-1,0),(1,0),(0,-1),(0,1))]
+                for x,y in candidates:
+                    if self.dungeon.is_walkable(x,y) and not self.dungeon.get_enemy_at(x,y) and self.dungeon._has_los(x,y,b.x,b.y):
+                        p.x,p.y=x,y
+                        self.camera.center_on(x,y)
+                        break
+            self.messages.append((f'[TEST BALANCE] B{self.floor} Lv{p.level} · normal stats', 'info'))
+            return
+        # 플레이어 최대 스탯 적용
         p.level        = 99
         p.max_hp       = 9999
         p.hp           = 9999
@@ -2793,7 +2822,7 @@ class Game:
         if 'bomb' in self._item_data:
             for _ in range(5):
                 _bd = dict(self._item_data['bomb']); _bd['key'] = 'bomb'
-                p.inventory.append(_Item(0, 0, _bd))
+                p.add_item(_Item(0, 0, _bd))
         self.dungeon.reveal_all()
         self.state = 'playing'
         self.messages.append(('[TEST] 테스트 모드 — 격리 기록(*_test.json)', 'info'))
@@ -2900,6 +2929,8 @@ class Game:
         dungeon, start = generate_dungeon(MAP_WIDTH, MAP_HEIGHT, self.floor,
                                           self._enemy_data, self._item_data)
         self.dungeon = dungeon
+        self._configure_solo_first_guardian(dungeon, data['player'].get('level', 1))
+        self._configure_chapter_encounter(dungeon, start)
         self._theme  = get_theme(self.floor)
         self.player  = Player.from_save(start[0], start[1], data['player'], self._item_data,
                                         char_class=self._char_class, char_name=self._char_name,
@@ -2935,7 +2966,23 @@ class Game:
         if data.get('in_town') and not self._in_town and self.net is None:
             self._enter_town()
 
-    def _load_floor(self, is_new_game=False):
+    def _configure_solo_first_guardian(self, dungeon, entry_level):
+        if (self.floor == 5 and dungeon.boss is not None
+                and not self._coop_dungeon and not self._survival_active
+                and not self._daily_active and not self._burning_active
+                and self._prologue is None):
+            dungeon.boss.configure_first_guardian(entry_level)
+
+    def _configure_chapter_encounter(self, dungeon, start):
+        if (self.floor in (2, 4) and self._chapter_route_enabled()
+                and not self._daily_active and not self._pending_net and self.net is None):
+            if introduce_chapter_encounter(dungeon, start, self.floor, self._enemy_data):
+                self.messages.append((t('chapter_ranged_hint' if self.floor == 2
+                                        else 'chapter_shield_hint'), 'info'))
+
+    def _load_floor(self, is_new_game=False, guardian_entry_level=None):
+        self._skill_link_hits = 0
+        self._skill_link_ms = 0.0
         self._echo_hint_ms = 0
         self._echo_hint_cache_key = None
         self._echo_hint_path = ()
@@ -2952,6 +2999,9 @@ class Game:
         dungeon, start = generate_dungeon(MAP_WIDTH, MAP_HEIGHT, self.floor,
                                           self._enemy_data, self._item_data)
         self.dungeon  = dungeon
+        entry_level = guardian_entry_level if guardian_entry_level is not None else (1 if is_new_game else self.player.level)
+        self._configure_solo_first_guardian(dungeon, entry_level)
+        self._configure_chapter_encounter(dungeon, start)
         self._apply_coop_difficulty(dungeon)   # co-op이면 적 강화(싱글보다 어렵게)
         self._theme   = get_theme(self.floor)
         if is_new_game:
@@ -4326,7 +4376,7 @@ class Game:
                 break
 
     # ── 인벤토리 레이아웃 헬퍼 ────────────────────────────────────────
-    _INV_COLS = 5; _INV_CELL = 140; _INV_PAD = 6
+    _INV_COLS = 5; _INV_CELL = 132; _INV_PAD = 6
     _INV_GRID_DY = 76             # 그리드 상단 오프셋 (제목 + 카테고리 탭 아래)
     _INV_CATS = ('all', 'equip', 'consume', 'gather')
     _EQUIP_TYPES = ('weapon', 'armor', 'head', 'off_hand', 'accessory',
@@ -4334,7 +4384,7 @@ class Game:
 
     def _inv_layout(self):
         pw = self._INV_COLS * self._INV_CELL + self._INV_PAD * 2
-        ph = self._INV_GRID_DY + 4 * self._INV_CELL + self._INV_PAD * 2 + 60
+        ph = self._INV_GRID_DY + 4 * self._INV_CELL + self._INV_PAD * 2 + 92
         bx = WINDOW_WIDTH  // 2 - pw // 2
         by = WINDOW_HEIGHT // 2 - ph // 2
         return pw, ph, bx, by
@@ -4935,6 +4985,15 @@ class Game:
                      'backstep': 14, 'combo_skill': 25}
     _STAMINA_REGEN_DELAY = 900   # 마지막 소모 후 회복 시작까지 ms
 
+    def _effective_stamina_cost(self, cost: float) -> float:
+        if self._infinite_sp_ms > 0:
+            return 0.0
+        if self._breaker_cheap_sp_ms > 0:
+            cost *= 0.08
+        if self._survival_active:
+            cost *= self._SURVIVAL_SP_MUL
+        return cost * (1.0 - self.player.total_sp_reduce)
+
     def _spend_stamina(self, cost: float) -> bool:
         """스태미나 소모 시도. 부족하면 탈진 피드백 후 False.
 
@@ -4943,11 +5002,7 @@ class Game:
         p = self.player
         if self._infinite_sp_ms > 0:      # 무한 SP 발동 중(초인모드) — 소모 없음
             return True
-        if self._breaker_cheap_sp_ms > 0: # 귀멸의 존재: 완전무료 대신 아주 미세하게 소모
-            cost *= 0.08
-        if self._survival_active:         # 아수라장: SP 소모 대폭 감소(스킬 회전 원활)
-            cost *= self._SURVIVAL_SP_MUL
-        cost *= (1.0 - p.total_sp_reduce)
+        cost = self._effective_stamina_cost(cost)
         if p.stamina < cost:
             now = pygame.time.get_ticks()
             if now - self._last_exhaust_msg > 1500:
@@ -4960,6 +5015,68 @@ class Game:
         p.stamina -= cost
         self._stamina_delay_ms = self._STAMINA_REGEN_DELAY
         return True
+
+    # ── 기본 공격으로 SP 충전 (메인 던전; 아수라장은 기존 규칙 유지) ──
+    _BASIC_HIT_SP = 10
+    _BASIC_FINISHER_SP = 16
+
+    def _legacy_sp_policy(self) -> bool:
+        return self._survival_active or self._prologue is not None
+
+    def _pay_basic_attack(self, legacy_cost: float) -> bool:
+        # 메인 공격은 탈진 상태에서도 가능. 런지/백스텝과 스킬은 별도 유료.
+        return not self._legacy_sp_policy() or self._spend_stamina(legacy_cost)
+
+    def _skill_link_enabled(self):
+        return (not self._legacy_sp_policy() and not self._coop_dungeon
+                and not self._daily_active and not self._burning_active
+                and not self._in_town)
+
+    def _skill_link_ready(self, skill_id=None):
+        return (self._skill_link_enabled() and self._skill_link_hits >= 3
+                and self._skill_link_ms > 0
+                and (skill_id is None or ALL_SKILL_DEFS[skill_id].get('category') == 'attack'
+                     or skill_id == 'leap_smash'))
+
+    def _advance_skill_link(self, hit):
+        # Once per basic action, not per target; no prop or skill farming.
+        if not self._skill_link_enabled() or self._skill_link_ready():
+            return
+        if not hit:
+            self._skill_link_hits = 0
+            self._skill_link_ms = 0
+            return
+        self._skill_link_hits = min(3, self._skill_link_hits + 1)
+        self._skill_link_ms = 4000
+        if self._skill_link_ready():
+            self.animator.add(CalloutAnim(self.player.x, self.player.y,
+                                         'LINK READY', (120, 240, 210)))
+            self.messages.append((t('skill_link_ready'), 'good'))
+
+    def _recover_basic_sp(self, hit: bool, finisher: bool = False):
+        self._advance_skill_link(hit)
+        # 한 번의 입력/공격당 최대 한 번. 관통, 쌍검, 광역, DoT로 증식하지 않는다.
+        if not hit or self._legacy_sp_policy():
+            return 0.0
+        p = self.player
+        before = p.stamina
+        # 고레벨 공속(100ms 하한)에서 SP 충전량이 초당 100 이상으로
+        # 폭증하지 않게 공격 간격 500ms 미만은 선형 보정한다.
+        scale = min(1.0, p.atk_cooldown_ms / 500.0)
+        gain = (self._BASIC_FINISHER_SP if finisher else self._BASIC_HIT_SP) * scale
+        p.stamina = min(p.stamina_max, p.stamina + gain)
+        gained = p.stamina - before
+        if gained >= 1:
+            self.animator.add(CalloutAnim(p.x, p.y, f'+{int(gained)} SP',
+                                          (110, 230, 255), offset_y=TILE_SIZE + 16))
+        return gained
+
+    def _basic_damage_hit(self, enemy, hp_before):
+        # 클라이언트는 피해 인텐트 전송 후 호스트 스냅샷을 기다린다.
+        # 따라서 기존 로컬 명중 예측을 사용하고, 프롭/죽은 적은 연료가 아니다.
+        return bool(hp_before > 0 and not getattr(enemy, 'is_prop', False) and
+                    (enemy.hp < hp_before or
+                     (self._coop_is_client() and getattr(enemy, 'net_id', None) is not None)))
 
     # ── 기본 공격: 3단 콤보 체인 + 방향키 커맨드 ──────────────────────
     _CHAIN_MUL   = (1.0, 1.1, 1.6)     # 단계별 데미지 배율
@@ -5149,17 +5266,18 @@ class Game:
                                     tgt.x, tgt.y, aim, color=col))
         self.animator.particles.emit_basic_hit(tgt.x, tgt.y)
         self.audio.play('bow_shoot')
-        self._player_attack(tgt)
+        hit = self._player_attack(tgt)
         if ice and tgt.is_alive():
             tgt.slowed_ms = max(getattr(tgt, 'slowed_ms', 0), 1400)
         self._atk_cd_timer = self.player.atk_cooldown_ms
+        return hit
 
     def _archer_shoot(self):
         deadeye = getattr(self, '_archer_deadeye_ms', 0) > 0
         cost = self._STAMINA_COST['slash']
         if deadeye:
             cost *= 0.05           # 궁극기 "일발필중": 기본공격 SP 소모 거의 무료
-        if not self._spend_stamina(cost):
+        if not self._pay_basic_attack(cost):
             return False
         dx, dy = self._DIRS.get(self._facing, (0, 1))
         self._atk_variant = 'shoot'
@@ -5174,7 +5292,7 @@ class Game:
             mode = 'nearest' if (primed or sub == 'crossbow_master') else 'random'
             tgt = self._find_homing_target(mode, require_los=not primed)
             if tgt is not None:
-                self._fire_homing_arrow(tgt, ice)
+                self._recover_basic_sp(self._fire_homing_arrow(tgt, ice))
                 return True
             # 사거리 내 대상 없음 → 아래 일반 사격으로 폴백(장전 상태는 유지)
         pierce = (sub == 'crossbow_master')       # 석궁: 라인 관통
@@ -5198,10 +5316,12 @@ class Game:
             self.animator.add(ArrowAnim(self.player.x + px * 0.35, self.player.y + py * 0.35,
                                         end[0] + px * 0.5, end[1] + py * 0.5, self._facing))
         self.audio.play('bow_shoot')
+        hit = False
         for e in targets:
-            self._player_attack(e)
+            hit = self._player_attack(e) or hit
             if sub == 'twin_bow' and e.is_alive():   # 쌍궁: 두 번째 화살(추가 피해)
-                self._player_attack(e)
+                hit = self._player_attack(e) or hit
+        self._recover_basic_sp(hit)
         self._atk_cd_timer = self.player.atk_cooldown_ms
         return True
 
@@ -5210,7 +5330,7 @@ class Game:
     _MAGE_BOLT_COL = (150, 110, 245)
 
     def _mage_cast(self):
-        if not self._spend_stamina(self._STAMINA_COST['slash']):
+        if not self._pay_basic_attack(self._STAMINA_COST['slash']):
             return False
         dx, dy = self._DIRS.get(self._facing, (0, 1))
         self._atk_variant = 'cast'
@@ -5233,10 +5353,14 @@ class Game:
                                         self._MAGE_BOLT_COL))
         self.audio.play('bow_shoot')
         if hit:
-            self._player_attack(hit)
-            # 기본 볼트도 약한 점화(DoT) 부여 — 마법사 정체성
-            self._apply_burn(hit, dps=max(2, self.player.total_attack // 3),
-                             ms=2500, col=self._MAGE_BOLT_COL)
+            landed = self._player_attack(hit)
+            self._recover_basic_sp(landed)
+            # Only a landed bolt ignites; fear miss is not an invisible hit.
+            if landed:
+                self._apply_burn(hit, dps=max(2, self.player.total_attack // 3),
+                                 ms=2500, col=self._MAGE_BOLT_COL)
+        else:
+            self._recover_basic_sp(False)
         self._atk_cd_timer = self.player.atk_cooldown_ms
         return True
 
@@ -5247,10 +5371,12 @@ class Game:
         self.animator.add(WhirlAnim(p.x, p.y))
         self.animator.particles.emit_power_hit(p.x, p.y)
         self._start_shake(3, 150)
+        hit = False
         for e in list(self.dungeon.enemies):
             if e.is_alive() and max(abs(e.x - p.x), abs(e.y - p.y)) <= 2:
-                self._player_attack(e, dmg_mul=0.9)
+                hit = self._player_attack(e, dmg_mul=0.9) or hit
                 self._apply_burn(e, dps=max(2, p.total_attack // 4), ms=2200, col=col)
+        self._recover_basic_sp(hit)
         self.audio.play('skill_whirl')
         self._atk_cd_timer = p.atk_cooldown_ms
         return True
@@ -5268,7 +5394,7 @@ class Game:
         """3단 콤보 본체 (Space 공격·이동 범프 공격 공용)."""
         step = self._chain_step if self._chain_window_ms > 0 else 0
         cost = self._STAMINA_COST['finisher' if step == 2 else 'slash']
-        if not self._spend_stamina(cost):
+        if not self._pay_basic_attack(cost):
             return False
         is_axe = self.player.char_class == 'axeman'
         variant = ('axe1', 'axe2', 'axefin')[step] if is_axe else self._CHAIN_VAR[step]
@@ -5297,17 +5423,19 @@ class Game:
                 self.animator.particles.emit_death(px, py, (150, 135, 108))
                 self._start_shake(4, 170)
         sub = getattr(self.player, 'subclass', None)
+        hit = False
         if enemy:
-            self._player_attack(enemy, dmg_mul=self._CHAIN_MUL[step])
+            hit = self._player_attack(enemy, dmg_mul=self._CHAIN_MUL[step])
             if sub == 'dual_blade' and enemy.is_alive():   # 쌍검: 두 번째 검(70%)
-                self._player_attack(enemy, dmg_mul=self._CHAIN_MUL[step] * 0.7)
+                hit = self._player_attack(enemy, dmg_mul=self._CHAIN_MUL[step] * 0.7) or hit
             if finisher:
                 self._finisher_impact(enemy, dx, dy)
         else:
             self.audio.play('finisher' if finisher else 'swing')
         # 마검사: 매 공격마다 랜덤 원소 검기(전방 중거리)
         if sub == 'magic_swordsman':
-            self._magic_sword_bolt(dx, dy)
+            hit = self._magic_sword_bolt(dx, dy) or hit
+        self._recover_basic_sp(hit, finisher=finisher)
 
         self._atk_cd_timer = self.player.atk_cooldown_ms * self._CHAIN_CD[step]
         self._chain_step = (step + 1) % 3
@@ -5334,17 +5462,19 @@ class Game:
         self.animator.add(BoltAnim(self.player.x, self.player.y, end[0], end[1], col))
         self.animator.particles.emit_basic_hit(end[0], end[1])
         if hit:
-            self._player_attack(hit, dmg_mul=0.7)
+            landed = self._player_attack(hit, dmg_mul=0.7)
             if elem == 'fire':                       # 화염 → 점화(DoT)
                 self._apply_burn(hit, dps=max(2, self.player.total_attack // 4), ms=2200, col=col)
             elif elem in ('ice', 'water'):           # 냉기/물 → 둔화
                 hit.slowed_ms = max(getattr(hit, 'slowed_ms', 0), 1600)
             elif elem == 'bolt':                     # 번개 → 짧은 경직
                 hit.staggered_ms = max(getattr(hit, 'staggered_ms', 0), 300)
+            return landed
+        return False
 
     def _finisher_impact(self, enemy, dx, dy):
         """피니셔 적중 — 넉백 + 경직 + 임팩트 프레임 + 충격파."""
-        if enemy.is_alive():
+        if enemy.is_alive() and not enemy.anchored:
             nx, ny = enemy.x + dx, enemy.y + dy
             if (self.dungeon.is_walkable(nx, ny)
                     and not self.dungeon.get_enemy_at(nx, ny)
@@ -5494,11 +5624,13 @@ class Game:
         self.audio.play('use_item')
         self.state = 'playing'                 # 인벤 닫고 밭 확인
 
-    def _player_attack(self, enemy, dmg_mul=1.0):
+    def _player_attack(self, enemy, dmg_mul=1.0, *, guardable=True):
+        if not enemy.is_alive():
+            return False
         # 두려움: 명중률 40%
         if getattr(self.player, 'feared_ms', 0) > 0 and random.random() > 0.4:
             self.messages.append((t('fear_miss'), 'bad'))
-            return
+            return False
         crit = random.random() < 0.1
         # 석궁 마스터 회피 장전: 다음 1타 확정 치명타 + 기절
         primed = getattr(self, '_cbm_primed_ms', 0) > 0
@@ -5510,6 +5642,12 @@ class Game:
             dmg_mul *= 1.15
         dmg = max(1, int(roll_damage(self.player.total_attack, enemy.defense)
                          * dmg_mul))
+        # Solo campaign shields guard basic attacks (skills deliberately bypass).
+        guarded_dmg = enemy.guard_damage(dmg, self.player.x, self.player.y) if guardable else dmg
+        if guarded_dmg < dmg:
+            self.animator.add(CalloutAnim(enemy.x, enemy.y, t('tactical_guard'),
+                                          (100, 205, 255), offset_y=-TILE_SIZE))
+        dmg = guarded_dmg
         # 타격 시 드라이브 소폭 회복
         self.player.drive = min(self.player.drive_max, self.player.drive + 0.15)
         # 무기 내구도: 적중할 때마다 -1 (헛스윙은 안 닳음)
@@ -5523,7 +5661,9 @@ class Game:
             self.messages.append((t('crit_hit', enemy.name, dmg), 'warn'))
         else:
             self.messages.append((t('normal_hit', enemy.name, dmg), 'warn'))
+        hp_before = enemy.hp
         enemy.take_damage(dmg)
+        landed = self._basic_damage_hit(enemy, hp_before)
         enemy.on_hurt(self.player.x, self.player.y)
         if primed and enemy.is_alive():
             enemy.staggered_ms = max(enemy.staggered_ms,
@@ -5538,6 +5678,7 @@ class Game:
         self.audio.play('crit' if crit else 'attack')
         if not enemy.is_alive():
             self._on_enemy_killed(enemy)
+        return landed
 
     # ── 도전과제 헬퍼 (테스트 모드에서는 잠금) ─────────────────────────
     def _on_achievement_unlocked(self, api_name):
@@ -5579,7 +5720,7 @@ class Game:
                 self.dungeon.enemies.remove(enemy)   # 자기 폭발에 안 잡히게 먼저 제거
             self.animator.particles.emit_death(enemy.x, enemy.y, enemy.color)
             self.juice.kill()
-            self._bump_kill_combo()
+            self._bump_kill_combo(reward_sp=self._survival_active)
             self._barrel_explode(enemy.x, enemy.y)
             return
         # 프롭(항아리/나무상자): 파괴 연출 + 콤보 유지 + 소소한 보상 후 종료
@@ -5589,7 +5730,7 @@ class Game:
                                         enemy.color, False))
             self.animator.particles.emit_death(enemy.x, enemy.y, enemy.color)
             self.juice.kill()
-            self._bump_kill_combo()
+            self._bump_kill_combo(reward_sp=self._survival_active)
             self._on_prop_broken(enemy)
             return
         gold = int(enemy.gold_drop * self._gold_mult)   # NG+ 영구 골드 배율
@@ -5608,8 +5749,12 @@ class Game:
                 self.player.pet_stones += 1
                 self.animator.add(CalloutAnim(enemy.x, enemy.y, '+STONE', (185, 150, 255)))
                 self.messages.append((t('pet_stone_drop', self.player.pet_stones), 'good'))
-        # 처치 SP 회복: 일반 15% / 엘리트 30% / 보스 전량 — 전투를 이어가는 연료
-        pct = 1.0 if enemy.is_boss else (0.30 if enemy.elite else 0.15)
+        # 메인 던전: 스킬로 한 마리를 처치해도 대부분의 SP는 기본 공격으로 번다.
+        # 일반 5% / 엘리트 15% / 보스 전량. 아수라장의 기존 보너스는 유지.
+        if self._survival_active:
+            pct = 1.0 if enemy.is_boss else (0.30 if enemy.elite else 0.15)
+        else:
+            pct = 1.0 if enemy.is_boss else (0.15 if enemy.elite else 0.05)
         self.player.stamina = min(self.player.stamina_max,
                                   self.player.stamina + self.player.stamina_max * pct)
         # 사망 연출: 시체 잔상 + 적 색 파편 버스트 + 히트스톱 + 흔들림
@@ -5729,14 +5874,14 @@ class Game:
             self.state = 'chapter_blessing'
 
     # ── 처치 연쇄 (몬스터·프롭 공용): 카운트 + 피치 래더 + 티어 배너 ──
-    def _bump_kill_combo(self):
+    def _bump_kill_combo(self, reward_sp=True):
         prev_tier = self._combo_tier(self._combo_count)
         self._combo_count += 1
         self._combo_ms = 4000
         self.audio.play_combo(self._combo_count)   # 킬마다 한 음씩 상승
-        if self._combo_count >= 2:
-            # 연쇄 보너스: 스태미나 SP 추가 회복 (콤보가 공격 지속력을 만든다)
-            bonus = min(self._combo_count, 8)
+        if self._combo_count >= 2 and reward_sp:
+            # 메인 던전은 최대 4, 아수라장은 기존 최대 8.
+            bonus = min(self._combo_count, 8 if self._legacy_sp_policy() else 4)
             self.player.stamina = min(self.player.stamina_max,
                                       self.player.stamina + bonus)
             if self._combo_count % 5 == 0:
@@ -5785,8 +5930,9 @@ class Game:
 
     # ── 프롭 파괴 (항아리/나무상자): 소소하지만 즉각적인 보상 ─────────
     def _on_prop_broken(self, prop):
-        self.player.stamina = min(self.player.stamina_max,
-                                  self.player.stamina + 5)   # 소량 SP 회복
+        if self._survival_active:
+            self.player.stamina = min(self.player.stamina_max,
+                                      self.player.stamina + 5)
         gold = int(prop.gold_drop * self._gold_mult)     # NG+ 영구 골드 배율
         if gold:
             self.player.gold += gold                          # 상태: 즉시 지급
@@ -5854,12 +6000,12 @@ class Game:
 
     def _consumables(self):
         """퀵슬롯 대상 = 소모품(물약·주문서 등)만. 장비는 인벤토리(I)에서 관리."""
-        return [it for it in self.player.inventory if it.item_type == 'consumable']
+        return self.player.quick_slots()
 
     def _use_item(self, slot):
-        """퀵슬롯 슬롯(0~4) → 소모품 목록의 n번째. 사용 시 개수 1 차감(스택)."""
+        """Stable hotbar slot (0–4); depletion does not reindex other items."""
         cons = self._consumables()
-        if slot >= len(cons):
+        if not 0 <= slot < len(cons) or cons[slot] is None:
             return False
         item = cons[slot]
         if item.effect == 'teleport':
@@ -5947,6 +6093,8 @@ class Game:
                          and not self.net.is_host)
         if host_auth:
             for e in targets:
+                if e.anchored:
+                    continue
                 dx = (px > e.x) - (px < e.x)
                 dy = (py > e.y) - (py < e.y)
                 for _ in range(3):           # 최대 3칸 흡입
@@ -6038,6 +6186,8 @@ class Game:
         무사히 도착하는 순간 영구 창고(permanent)로 이전 — 이후 사망해도
         창고(storage.json)는 유지된다.
         """
+        self._skill_link_hits = 0
+        self._skill_link_ms = 0.0
         from core.town import TownScene, TOWN_THEME, TOWN_W, TOWN_H
         from core.camera import Camera
         if self._town is None:
@@ -6490,10 +6640,15 @@ class Game:
         if not self._is_test_mode:
             from core.save_load import save_records
             save_records(self._records)
-        self._tut_queue.append({'key': key,
-                                'title': t('tut_' + key + '_title'),
-                                'body':  t('tut_stairs_body_chapter') if key=='stairs' and self._chapter_route_enabled() and self.floor<5 else (t('tut_' + key + '_body_wasd') if self.input.wasd_move and key in ('move','skill','attack') else t('tut_' + key + '_body')),
-                                'ms': self._TUT_MS})
+        body = (t('tut_stairs_body_chapter') if key=='stairs' and self._chapter_route_enabled() and self.floor<5
+                else t('tut_' + key + '_body_wasd') if self.input.wasd_move and key in ('move','skill','attack')
+                else t('tut_' + key + '_body'))
+        if key == 'attack' and not self._legacy_sp_policy():
+            body += ' ' + t('tut_basic_sp')
+        if key == 'skill' and self._skill_link_enabled():
+            body += ' ' + t('tut_skill_link_body')
+        self._tut_queue.append({'key': key, 'title': t('tut_' + key + '_title'),
+                                'body': body, 'ms': self._TUT_MS})
         self.audio.play('menu_select')
 
     def _update_tutorial(self, dt):
@@ -6760,6 +6915,16 @@ class Game:
             self._open_guide_menu()
         elif 'quest' in npc:
             self._open_quest_dialog(npc['id'])
+        # Speech-like greetings for living residents only. Objects and boards stay silent.
+        if npc['id'] in ('guide','inn','merchant','smith','angler','advance_master'):
+            self.audio.play_npc_voice(npc['id'], {
+                'guide': '어서 와요. 어떤 이야기를 들려드릴까요?',
+                'inn': '편하게 쉬어 가세요.',
+                'merchant': '좋은 물건이 많이 있어요.',
+                'smith': '장비를 살펴볼까요?',
+                'angler': '오늘은 물고기가 잘 잡힐까요?',
+                'advance_master': '새로운 길을 찾아왔군요.',
+            }[npc['id']])
 
     def _farm_state(self):
         """records의 밭 상태 리스트를 정규화해 반환 (길이/형식 보정)."""
@@ -7988,7 +8153,7 @@ class Game:
                             'text': random_chat(giver_id) or t('quest_idle_chat'),
                             'start': pygame.time.get_ticks()}
             self.state = 'dialog'
-            self.audio.play('menu_select')
+            self.audio.play_npc_voice(giver_id, self._dialog['text'])
             return
         st = self._quests[qid]['state']
         if st == 'done':
@@ -8002,7 +8167,7 @@ class Game:
                         'npc_name': giver_name(QUESTS[qid]['giver']),
                         'text': text, 'start': pygame.time.get_ticks()}
         self.state = 'dialog'
-        self.audio.play('menu_select')
+        self.audio.play_npc_voice(giver_id, text)
 
     def _dialog_confirm(self):
         """대화창 Enter/Space — 제안이면 수락, 아니면 닫기."""
@@ -8348,6 +8513,7 @@ class Game:
         self.audio.play('tier_up')
 
     def _dialog_close(self, declined=False):
+        self.audio.stop_npc_voice()
         if declined and self._dialog and self._dialog['mode'] == 'offer':
             self.audio.play('menu_select')
         self._dialog = None
@@ -8818,6 +8984,35 @@ class Game:
     _SKILL_STAMINA_COST = {'mobility': 15, 'defense': 20, 'attack': 22,
                            'buff': 20, 'blink': 38}
 
+    def _skill_stamina_cost(self, skill_id, stats=None):
+        sdef = ALL_SKILL_DEFS[skill_id]
+        final = stats if stats is not None else self._get_skill_final_stats(skill_id)
+        # Leap Smash is both damage and movement; cheap dash pricing made
+        # repeated AoE slams outclass the Axeman's deliberate slow swings.
+        category = 'attack' if skill_id == 'leap_smash' and self._skill_link_enabled() else sdef.get('category')
+        cost = self._SKILL_STAMINA_COST.get(category, 20) * final['stamina_mul']
+        if (getattr(self.player, 'subclass', None) == 'speed_mage'
+                and sdef.get('category') in ('mobility', 'blink')):
+            cost *= 0.005 if self._legacy_sp_policy() else 0.35
+        if self._skill_link_ready(skill_id):
+            cost *= 0.80
+        return cost
+
+    def _single_skill_status(self, slot):
+        skill_id = self._equipped_skills.get(slot)
+        sdef = ALL_SKILL_DEFS.get(skill_id)
+        if not sdef:
+            return {'state': 'empty', 'cost': 0}
+        cost = self._effective_stamina_cost(self._skill_stamina_cost(skill_id))
+        state = 'ready'
+        if self.player.level < sdef['level_req']:
+            state = 'locked'
+        elif self._SKILL_COOLDOWNS_ENABLED and not self.skills.ready(slot):
+            state = 'cooldown'
+        elif self.player.stamina < cost:
+            state = 'sp'
+        return {'state': state, 'cost': cost, 'level_req': sdef['level_req']}
+
     def _use_skill(self, slot):
         skill_id = self._equipped_skills.get(slot)
         if not skill_id:
@@ -8862,14 +9057,13 @@ class Game:
 
         # SP 소모 (절약 인챈트가 소모량 절감)
         final = self._get_skill_final_stats(skill_id)
-        cost = (self._SKILL_STAMINA_COST.get(sdef.get('category'), 20)
-                * final['stamina_mul'])
-        # 스피드 마법사: 이동기(점멸 포함 blink/mobility) 사실상 무료 — 끊임없이 연속 스팸 가능
-        if (getattr(self.player, 'subclass', None) == 'speed_mage'
-                and sdef.get('category') in ('mobility', 'blink')):
-            cost *= 0.005
+        linked = self._skill_link_ready(skill_id)
+        cost = self._skill_stamina_cost(skill_id, final)
+        before_sp = self.player.stamina
+        before_delay = self._stamina_delay_ms
         if not self._spend_stamina(cost):
             return False
+        spent = before_sp - self.player.stamina
 
         # 드라이브 캔슬: 공격 후딜 중 스킬 발동 시 후딜 삭제 + 데미지 +15%
         cancel_ok = self._can_drive_cancel()
@@ -8883,16 +9077,21 @@ class Game:
             self._aug_fire_burst()
 
         if result:
+            if linked:
+                self._skill_link_hits = 0
+                self._skill_link_ms = 0
+                self.animator.add(CalloutAnim(self.player.x, self.player.y,
+                                              'LINK!', (120, 240, 210)))
             if not self._SKILL_COOLDOWNS_ENABLED:
                 self.skills.reset(slot)   # 실행부가 건 쿨다운 즉시 해제
             if final['arcane_eligible']:
                 self._arcane_window_ms = 2000
                 self._arcane_last_skill = skill_id
         else:
-            # 스킬 불발 시 SP 환불 (실제 차감액 = 경감 적용 후)
-            self.player.stamina = min(
-                self.player.stamina_max,
-                self.player.stamina + cost * (1.0 - self.player.total_sp_reduce))
+            # 실패한 스킬은 실제 차감분만 환불 (무한 SP/아수라장 할인 포함).
+            self.player.stamina = min(self.player.stamina_max,
+                                      self.player.stamina + spent)
+            self._stamina_delay_ms = before_delay
 
         return result
 
@@ -8915,9 +9114,9 @@ class Game:
             nx, ny = self.player.x + dx, self.player.y + dy
             enemy = self.dungeon.get_enemy_at(nx, ny)
             if enemy:
-                self._player_attack(enemy)
+                self._player_attack(enemy, guardable=False)
                 if dual and enemy.is_alive():           # 오프핸드 추가타
-                    self._player_attack(enemy, dmg_mul=0.7)
+                    self._player_attack(enemy, dmg_mul=0.7, guardable=False)
                 enemy.staggered_ms = stagger_ms
                 struck.add(id(enemy))
                 self.animator.add(HitFlashAnim(nx, ny, 0, (100, 180, 255)))
@@ -8937,7 +9136,7 @@ class Game:
             for e in list(self.dungeon.enemies):
                 if (e.is_alive() and id(e) not in struck
                         and max(abs(e.x - px), abs(e.y - py)) <= 1):
-                    self._player_attack(e, dmg_mul=0.8)
+                    self._player_attack(e, dmg_mul=0.8, guardable=False)
                     e.staggered_ms = max(e.staggered_ms, stagger_ms)
                     hit_enemy = True
         self.animator.particles.emit_dash_trail((sx, sy), (self.player.x, self.player.y))
@@ -8980,12 +9179,12 @@ class Game:
         if blocker is not None and blocker.is_alive():
             struck.add(id(blocker))
             self.animator.add(SlashAnim(px, py, blocker.x, blocker.y, (255, 200, 80)))
-            self._player_attack(blocker, dmg_mul=0.9)
+            self._player_attack(blocker, dmg_mul=0.9, guardable=False)
         for e in list(self.dungeon.enemies):
             if e.is_alive() and id(e) not in struck and max(abs(e.x - px), abs(e.y - py)) <= 1:
                 struck.add(id(e))
                 self.animator.add(SlashAnim(px, py, e.x, e.y, (255, 200, 80)))
-                self._player_attack(e, dmg_mul=0.9)
+                self._player_attack(e, dmg_mul=0.9, guardable=False)
         if struck:
             self.animator.particles.emit_basic_hit(px, py)
         # 다음 공격 장전: 확정 치명타 + 기절 (구르기 자체의 스침 타격에는 적용 안 됨)
@@ -9023,7 +9222,7 @@ class Game:
             self.animator.particles.emit_basic_hit(ex, ey)
             for e in list(self.dungeon.enemies):
                 if e.is_alive() and max(abs(e.x - ex), abs(e.y - ey)) <= 1:
-                    self._player_attack(e, dmg_mul=mul)
+                    self._player_attack(e, dmg_mul=mul, guardable=False)
                     hit_any = True
                     if not e.is_alive():
                         continue
@@ -9063,7 +9262,7 @@ class Game:
                     hit = e; break
             self.animator.add(MagicBoltAnim(p.x, p.y, end[0], end[1], self._facing, col))
             if hit:
-                self._player_attack(hit, dmg_mul=mul)
+                self._player_attack(hit, dmg_mul=mul, guardable=False)
                 hit_any = True
         self._trigger_atk_anim()
         self._gain_skill_xp('arcane_barrage')
@@ -9364,28 +9563,32 @@ class Game:
 
     def _ragnarok_swing(self):
         """라그나로크 중 기본 휘두르기 — 중거리(반경 2) 광역 강타."""
-        if not self._spend_stamina(self._STAMINA_COST['slash']):
+        if not self._pay_basic_attack(self._STAMINA_COST['slash']):
             return False
         self._trigger_atk_anim()
         px, py = self.player.x, self.player.y
         self.animator.add(WhirlAnim(px, py))
         self.animator.particles.emit_whirl(px, py)
         hits = 0
+        landed = False
         for ddx in range(-2, 3):
             for ddy in range(-2, 3):
                 if ddx == 0 and ddy == 0:
                     continue
                 enemy = self.dungeon.get_enemy_at(px + ddx, py + ddy)
-                if not enemy:
+                if not enemy or not enemy.is_alive():
                     continue
                 dmg = max(1, int(roll_damage(self.player.total_attack, enemy.defense, 1.4)))
+                hp_before = enemy.hp
                 enemy.take_damage(dmg); enemy.on_hurt(px, py)
+                landed = self._basic_damage_hit(enemy, hp_before) or landed
                 self._apply_lifesteal(dmg)
                 self.animator.add(SlashAnim(px, py, px + ddx, py + ddy, (255, 130, 60)))
                 self.animator.add(HitFlashAnim(px + ddx, py + ddy, dmg, (255, 90, 60)))
                 hits += 1
                 if not enemy.is_alive():
                     self._on_enemy_killed(enemy)
+        self._recover_basic_sp(landed)
         self._atk_cd_timer = self.player.atk_cooldown_ms
         self.audio.play('skill_whirl')
         return True
@@ -9697,11 +9900,14 @@ class Game:
         if n <= 0:
             self.messages.append((t('skill_summon_full'), 'info'))
             return False
-        self._spawn_summon(n, stats['summon_ms'], stats['mul'])
+        placed = self._spawn_summon(n, stats['summon_ms'], stats['mul'])
+        if not placed:
+            self.messages.append((t('skill_summon_blocked'), 'info'))
+            return False
         self._gain_skill_xp('summon_familiar', 2)
         self.skills.trigger(slot)
         self.audio.play('skill_heal')
-        self.messages.append((t('skill_summon', n), 'good'))
+        self.messages.append((t('skill_summon', placed), 'good'))
         return True
 
     def _exec_life_steal(self, slot):
@@ -9770,7 +9976,7 @@ class Game:
                 enemy.staggered_ms = stagger_ms
             push_dx = (1 if ddx > 0 else -1) if ddx != 0 else 0
             push_dy = (1 if ddy > 0 else -1) if ddy != 0 else 0
-            for _ in range(push):
+            for _ in range(0 if enemy.anchored else push):
                 px, py = enemy.x + push_dx, enemy.y + push_dy
                 if self.dungeon.is_walkable(px, py) and not self.dungeon.get_enemy_at(px, py):
                     enemy.x, enemy.y = px, py
@@ -10750,6 +10956,15 @@ class Game:
                 continue
             if max(abs(e.x - vx), abs(e.y - vy)) > r:
                 continue
+            if e.tactical_ai and e.is_boss:
+                # A boss may be damaged by the ultimate, never teleported or
+                # insta-deleted by its ordinary-enemy absorption mechanic.
+                dmg = roll_damage(self._skill_atk, e.defense, 0.4)
+                e.take_damage(dmg)
+                self.animator.add(HitFlashAnim(e.x, e.y, dmg, self._VORTEX_COL))
+                if not e.is_alive():
+                    self._on_enemy_killed(e)
+                continue
             if e.x == vx and e.y == vy:            # 중심 도달 — 흡수(즉사)
                 e.take_damage(e.hp)
                 self.animator.particles.emit_death(e.x, e.y, self._VORTEX_COL)
@@ -10802,12 +11017,76 @@ class Game:
         self.messages.append((t('ult_vortex_release', absorbed, hits), 'good'))
 
     # ─────────────── 보스 처치 ────────────────────────────────────────
+    def _boss_escape_tiles(self, start, target=None, excluded=None):
+        """Reachable corridor tiles, treating the proposed exit as a terminal.
+        No visibility/map changes and no existing portal restriction: the
+        boss reward will move/replace that portal after a safe choice.
+        """
+        from collections import deque
+        d = self.dungeon
+        if start == excluded or not d.in_bounds(*start):
+            return set()
+        reached = {start}
+        q = deque([start])
+        while q:
+            x, y = q.popleft()
+            if (x, y) == target:
+                continue
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                xy = (x + dx, y + dy)
+                if xy == excluded or xy in reached or not d.in_bounds(*xy):
+                    continue
+                tile = d.tiles[xy[1]][xy[0]]
+                if xy != target and tile.tile_type in (
+                        TileType.DOOR, TileType.BURNING_DOOR, TileType.LOCKED_DOOR,
+                        TileType.ALTAR, TileType.SHOP):
+                    continue
+                if xy != target and tile.blocked and tile.tile_type != TileType.SHIFT_WALL:
+                    continue
+                reached.add(xy)
+                q.append(xy)
+        return reached
+
+    def _safe_boss_portal_pos(self):
+        """Choose a reachable floor tile that cannot cut off the boss exit.
+        Prefer adjacent tiles as before. Never turn a corridor into a forced
+        town trip; avoid cutting off other reachable loot and passageways too.
+        """
+        d = self.dungeon
+        start = (self.player.x, self.player.y)
+        target = d.stairs_pos
+        reachable = self._boss_escape_tiles(start, target)
+        if target not in reachable:
+            return None
+        sx, sy = start
+        neighbors = [(sx + dx, sy + dy) for dx, dy in ((1,0),(-1,0),(0,1),(0,-1))]
+        ordered = neighbors + sorted(reachable.difference(neighbors, {start}),
+                                     key=lambda xy: (abs(xy[0]-sx)+abs(xy[1]-sy), xy))
+        def is_floor(pos):
+            return (pos in reachable and pos != target and
+                    d.tiles[pos[1]][pos[0]].tile_type == TileType.FLOOR and
+                    d.get_enemy_at(*pos) is None)
+        for pos in ordered:
+            if is_floor(pos) and reachable.difference({pos}) <= self._boss_escape_tiles(start, target, pos):
+                return pos
+        # In a one-tile corridor, the start tile may be the only safe portal.
+        # The player can walk away toward the exit and step back to use it;
+        # don't use it if it would split the remaining traversable region.
+        if is_floor(start):
+            for pos in neighbors:
+                if is_floor(pos) and reachable.difference({start}) <= self._boss_escape_tiles(pos, target, start):
+                    return start
+        return None
+
     def _check_boss_cleared(self):
         if (self.dungeon.is_boss_floor and
                 self.dungeon.boss and
                 not self.dungeon.boss.is_alive() and
                 self.dungeon.stairs_pos is None):
             bx, by = self.dungeon.boss.x, self.dungeon.boss.y
+            # Solo dungeon progression only; preserve co-op/survival placement rules.
+            safe_exit = not (self._coop_dungeon or self._survival_active or self._burning_active)
+            start = (self.player.x, self.player.y)
             placed = False
             for ddx, ddy in [(0, -1), (0, 1), (-1, 0), (1, 0),
                              (0, -2), (0, 2), (-2, 0), (2, 0)]:
@@ -10816,23 +11095,44 @@ class Game:
                         self.dungeon.tiles[wy][wx].tile_type == TileType.WALL and
                         self.dungeon.is_walkable(bx+ddx//2 if abs(ddx)==2 else bx,
                                                  by+ddy//2 if abs(ddy)==2 else by)):
+                    if safe_exit and (wx, wy) not in self._boss_escape_tiles(start, (wx, wy)):
+                        continue
                     self.dungeon.tiles[wy][wx] = Tile.door()
                     self.dungeon.stairs_pos = (wx, wy)
                     placed = True
                     break
             if not placed:
-                self.dungeon.tiles[by][bx] = Tile.door()
-                self.dungeon.stairs_pos = (bx, by)
+                target = (bx, by)
+                if safe_exit and (target == start or target not in self._boss_escape_tiles(start, target)):
+                    # Unusual moved-boss layout: don't open inside a separated room
+                    # or under the player's feet if a reachable floor is available.
+                    choices = [xy for xy in self._boss_escape_tiles(start)
+                               if xy != start and self.dungeon.tiles[xy[1]][xy[0]].tile_type == TileType.FLOOR]
+                    if choices:
+                        target = min(choices, key=lambda xy: (abs(xy[0]-bx)+abs(xy[1]-by), xy))
+                    else:
+                        target = start
+                self.dungeon.tiles[target[1]][target[0]] = Tile.door()
+                self.dungeon.stairs_pos = target
             self.messages.append((t('boss_clear'), 'good'))
             self.audio.play('stairs')
             self._start_shake(6, 400)
             # 구역(보스) 클리어 보상: 마을 귀환 포탈 자동 개방
-            for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1), (0, 0)):
-                px_, py_ = self.player.x + ddx, self.player.y + ddy
-                if (self.dungeon.is_walkable(px_, py_)
-                        and (px_, py_) != self.dungeon.stairs_pos):
-                    self._spawn_town_portal(px_, py_)
-                    break
+            if safe_exit:
+                pos = self._safe_boss_portal_pos()
+                if pos is not None:
+                    self._spawn_town_portal(*pos)
+                else:
+                    # Exit access beats convenience when no safe floor remains.
+                    # An older scroll portal must not still block the new door.
+                    self.dungeon.town_portal_pos = None
+            else:
+                for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1), (0, 0)):
+                    px_, py_ = self.player.x + ddx, self.player.y + ddy
+                    if (self.dungeon.is_walkable(px_, py_)
+                            and (px_, py_) != self.dungeon.stairs_pos):
+                        self._spawn_town_portal(px_, py_)
+                        break
 
     # ─────────────── 버닝 스테이지 ──────────────────────────────────
     def _enter_burning_stage(self):
@@ -12686,6 +12986,9 @@ class Game:
             return
         _coop_host = (self._coop_dungeon and self.net is not None
                       and self.net.is_host)
+        tactical_campaign = (not self._coop_dungeon and not self._survival_active
+                             and not self._daily_active and not self._burning_active
+                             and not self._in_town and self._prologue is None)
         for enemy in list(self.dungeon.enemies):
             if not enemy.is_alive():
                 continue
@@ -12727,7 +13030,14 @@ class Game:
                             (100,180,255) if enemy.key == 'wizard' else (255,140,0)))
             else:
                 prev_hp = self.player.hp
-                result  = enemy.update(dt, self.dungeon, self.player, self.messages)
+                was_phase_two = enemy.phase_two
+                result  = enemy.update(dt, self.dungeon, self.player, self.messages,
+                                       tactical=tactical_campaign,
+                                       target_facing=self._DIRS.get(self._facing, (0, 1)))
+                if enemy.phase_two and not was_phase_two:
+                    self.animator.add(BannerAnim(t('tactical_phase_banner'), (255, 145, 70),
+                                                 y=100, size=26, duration_ms=1800))
+                    self.audio.play('boss_appear')
                 if self.player.hp < prev_hp:
                     dmg = prev_hp - self.player.hp
                     self.animator.add(HitFlashAnim(self.player.x, self.player.y, dmg, (255,50,50)))
@@ -12759,6 +13069,9 @@ class Game:
                     self._start_shake(5, 350)
                 elif skill == 'summon_undead':
                     self._spawn_boss_summon(result.get('spawn_key','skeleton'), ex, ey)
+                elif skill == 'support_heal':
+                    self.animator.particles.emit_heal(ex, ey)
+                    self.audio.play('skill_heal')
                 elif skill == 'curse':
                     self.animator.add(HitFlashAnim(self.player.x, self.player.y, 0, (160, 50, 220)))
                 elif skill == 'slow':
@@ -12857,6 +13170,14 @@ class Game:
             self._draw_key_badge()
         self.hud.wasd_move = self.input.wasd_move
         self.hud.compact_early = self._chapter_route_enabled()
+        self.hud.single_skill_status = {slot: self._single_skill_status(slot) for slot in ('W','A','S','D')}
+        # Renderer-only link metadata. The true cost/state comes from the existing
+        # status helper; no additional SP or timer mutation occurs while drawing.
+        self.hud.skill_link_hits = self._skill_link_hits if self._skill_link_enabled() else None
+        self.hud.skill_link_ms = self._skill_link_ms
+        self.hud.skill_link_slots = {slot for slot in ('W','A','S','D')
+                                    if self._equipped_skills.get(slot) in ALL_SKILL_DEFS
+                                    and self._skill_link_ready(self._equipped_skills[slot])}
         self.hud.render(self.screen, self.player, self.messages, self.floor,
                         self.dungeon, self.skills,
                         unlocked_combos=self._unlocked_combos,
@@ -12890,7 +13211,9 @@ class Game:
             self._draw_join_overlay()
 
         if self.dungeon.is_boss_floor and self.dungeon.boss and self.dungeon.boss.is_alive():
-            self.hud.render_boss_bar(self.screen, self.dungeon.boss)
+            boss = self.dungeon.boss
+            visible = self.dungeon.in_bounds(boss.x, boss.y) and self.dungeon.tiles[boss.y][boss.x].visible
+            self.hud.render_boss_bar(self.screen, boss, visible=visible)
 
         # 층 전환 페이드 오버레이
         if self._fade_alpha > 0:
@@ -13025,7 +13348,10 @@ class Game:
         pygame.display.flip()
 
     def _render_dungeon(self):
-        self._game_surf.fill(self._theme['bg'])
+        from core import dungeon_art
+        # The unknown region stays dark. No terrain is revealed outside visibility.
+        self._game_surf.fill(self._theme['bg'] if self._in_town else
+                             dungeon_art.scale(self._theme['bg'], 0.22))
         cx, cy = self.camera.x, self.camera.y
 
         for ty in range(VIEWPORT_TILES_Y + 1):
@@ -13037,6 +13363,10 @@ class Game:
                 if tile.visible:    self._draw_tile(tile, sx, sy, True)
                 elif tile.explored: self._draw_tile(tile, sx, sy, False)
 
+        if not self._in_town:
+            dungeon_art.draw_atmosphere(self._game_surf,self.dungeon,cx,cy,
+                                        self._theme,self.floor,pygame.time.get_ticks(),
+                                        self._prologue is not None)
         if self._prologue is not None:
             prologue.draw_arena(self,cx,cy)
 
@@ -13061,22 +13391,26 @@ class Game:
 
         # 보스 스킬 위험 구역 (예고 중 붉게 점멸)
         for enemy in self.dungeon.enemies:
-            if not (enemy.is_alive() and enemy._pending_skill):
+            if not (enemy.is_alive() and (enemy._pending_skill or
+                                            enemy.role_attack_warning or enemy.support_casting)):
                 continue
-            pulse = 70 + int(45 * math.sin(pygame.time.get_ticks() * 0.018))
-            ov = pygame.Surface((TILE_SIZE, TILE_SIZE), pygame.SRCALPHA)
-            ov.fill((255, 55, 35, pulse))
-            pygame.draw.rect(ov, (255, 90, 60, min(255, pulse + 70)),
-                             (0, 0, TILE_SIZE, TILE_SIZE), 2)
+            pulse = int(3 + 3 * math.sin(pygame.time.get_ticks() * 0.012))
+            kind = 'support' if enemy.support_casting else (
+                'attack' if enemy.role_attack_warning else 'boss')
+            ov = dungeon_art.warning_tile(kind, pulse)
             for wx, wy in enemy.telegraph_tiles(self.dungeon):
                 if self.dungeon.in_bounds(wx, wy) and self.dungeon.tiles[wy][wx].visible:
                     self._game_surf.blit(ov, ((wx-cx)*TILE_SIZE, (wy-cy)*TILE_SIZE))
 
         for enemy in self.dungeon.enemies:
             if enemy.is_alive() and self.dungeon.tiles[enemy.y][enemy.x].visible:
-                self._draw_enemy(enemy,
-                                 (enemy.x-cx)*TILE_SIZE + int(enemy.anim_ox),
-                                 (enemy.y-cy)*TILE_SIZE + int(enemy.anim_oy))
+                ex = (enemy.x-cx)*TILE_SIZE + int(enemy.anim_ox)
+                ey = (enemy.y-cy)*TILE_SIZE + int(enemy.anim_oy)
+                if not self._in_town and not enemy.is_prop:
+                    shadow = dungeon_art.contact_shadow(enemy.is_boss)
+                    self._game_surf.blit(shadow, (ex+TILE_SIZE//2-shadow.get_width()//2,
+                                                 ey+TILE_SIZE-shadow.get_height()//2))
+                self._draw_enemy(enemy, ex, ey)
 
         # ── 마을 NPC / 귀환 포탈 ────────────────────────────────────
         if self._in_town and self._town:
@@ -13100,6 +13434,8 @@ class Game:
         if self._fortify_effect and self._fortify_effect.alive:
             self._fortify_effect.draw_below(self._game_surf, px, py)
 
+        if not self._in_town:
+            self._game_surf.blit(dungeon_art.player_marker(), (px, py))
         if self._prologue is not None:
             prologue.draw_aura(self,px,py)
         self._draw_player_sprite(px, py)
@@ -13230,10 +13566,27 @@ class Game:
     def _draw_tile(self, tile, x, y, lit):
         ts = TILE_SIZE; s = self._game_surf; tt = tile.tile_type
         th = self._theme
+        if self._in_town and self._town and lit:
+            from core import town_art
+            wx = self.camera.x + x // ts
+            wy = self.camera.y + y // ts
+            if town_art.draw(s, self._town, tile, x, y, wx, wy, pygame.time.get_ticks()):
+                return
         if self._chapter_route_enabled():
             th = {**th, 'wall_lit': (44,53,72), 'wall_dim': (23,30,43),
                   'wall_top':(72,81,101), 'wall_bot':(22,29,40),
                   'floor_lit':(35,42,56), 'floor_dim':(19,25,36), 'floor_edge':(44,52,67)}
+        # Ordinary wall/floor art only. Town and gameplay-specific terrain remain
+        # faithful to their existing colors, keys, trap and door affordances.
+        if not self._in_town and tt in (TileType.WALL, TileType.FLOOR):
+            from core import dungeon_art
+            wx = self.camera.x + x // ts
+            wy = self.camera.y + y // ts
+            distance = abs(wx-self.player.x) + abs(wy-self.player.y)
+            light = 8 if distance <= 2 else (3 if distance <= 4 else 0)
+            dungeon_art.draw_masonry(s, 'wall' if tt == TileType.WALL else 'floor',
+                                      x,y,wx,wy,th,lit,light)
+            return
         if tt == TileType.WALL:
             col = th['wall_lit'] if lit else th['wall_dim']
             pygame.draw.rect(s, col, (x,y,ts,ts))
@@ -13436,8 +13789,18 @@ class Game:
         pygame.draw.rect(self.screen, (133,112,79), (bx,by,width,24),1,border_radius=4)
         self.screen.blit(surf,(bx+9,by+5))
         controls = t('controls_wasd_hint' if self.input.wasd_move else 'controls_classic_hint')
-        hint = font.render(controls, True, (161,176,194))
-        self.screen.blit(hint, (GAME_X+GAME_W-hint.get_width()-10,GAME_Y+34))
+        # The native hurt frames exposed the transparent glyph surface's RGB:
+        # losing its alpha produces a full 243x14 rectangle of the foreground.
+        # Antialias onto a real opaque dark matte instead. This is independent
+        # of display alpha and remains readable over both shake and vignette.
+        hint_bg = (13,20,32)
+        hint = font.render(controls, True, (161,176,194), hint_bg).convert()
+        # Boss bar extends through the top controls row. Keep controls below
+        # the left objective, not behind the HP bar or the right-side memory/echo badges.
+        hint_pos = (GAME_X+10, GAME_Y+74) if boss_bar else (GAME_X+GAME_W-hint.get_width()-10,GAME_Y+34)
+        plate = hint.get_rect(topleft=hint_pos).inflate(10,4)
+        pygame.draw.rect(self.screen, hint_bg, plate,border_radius=3)
+        self.screen.blit(hint, hint_pos)
         if getattr(p, 'memory_journey', False) and not getattr(p, 'memory_reclaimed', False):
             goal = font.render(prologue.loc('B5: 장착 스킬 +1', 'B5: Reclaim +1 skill rank'),
                                True, (255,207,104))
@@ -14002,6 +14365,11 @@ class Game:
             elif cls == 'mage':
                 draw_mage_staff(dst, ox, oy, facing, phase, tk, subclass=sub)
 
+        # Slightly taller silhouette, bottom anchored. Tile collision and range
+        # are unchanged; the old survival-size multiplier still composes.
+        campaign_size = not self._in_town and not self._survival_active and self._prologue is None
+        if campaign_size:
+            scale *= 1.1875
         if scale != 1.0:
             tmp = pygame.Surface((TILE_SIZE, TILE_SIZE), pygame.SRCALPHA)
             draw_avatar_tile(tmp, 0, 0, facing, self._walk_frame, phase, ap, cls, subclass=sub)
@@ -14009,7 +14377,7 @@ class Game:
             w = h = round(TILE_SIZE * scale)
             scaled = pygame.transform.scale(tmp, (w, h))
             off = (TILE_SIZE - w) // 2
-            self._game_surf.blit(scaled, (x + off, y + off))
+            self._game_surf.blit(scaled, (x + off, y + TILE_SIZE - h if campaign_size else y + off))
         else:
             draw_avatar_tile(self._game_surf, x, y, facing, self._walk_frame,
                              phase, ap, cls, subclass=sub)
@@ -14065,10 +14433,9 @@ class Game:
         ts = TILE_SIZE
         ticks = pygame.time.get_ticks()
         hurt = enemy.hurt_ms > 0
-        telegraphing = enemy.windup_ms > 0 or enemy._pending_skill is not None
-        if telegraphing:
-            x += random.randint(-1, 1)
-            y += random.randint(-1, 1)
+        telegraphing = enemy.windup_ms > 0 or enemy._pending_skill is not None or enemy.support_casting
+        # Stable warning anchor. Do not consume simulation RNG in the renderer.
+        # The sprite alone compresses on impact; health and target markers stay on the tile.
         # 엘리트 오라: 발밑에 어픽스 색 링이 맥동
         if enemy.elite:
             aura = ELITE_AFFIXES[enemy.elite]['aura']
@@ -14092,29 +14459,66 @@ class Game:
         if hurt or enemy.is_boss:
             tmp = pygame.Surface((ts, ts), pygame.SRCALPHA)
             fn(tmp, 0, 0, enemy.color, ticks)
+            # A short pale flash fades into the actual sprite palette. A stronger
+            # squash at the first impact frames makes the hit readable without moving
+            # the collision tile or overwriting ground-warning markers.
+            impact = min(1.0, max(0.0, enemy.hurt_ms / 140.0)) if hurt else 0.0
             if hurt:
-                tmp.fill((255, 255, 255), special_flags=pygame.BLEND_RGB_ADD)
+                flash = int(150 * impact * impact)
+                tmp.fill((flash, flash, int(flash * .78)), special_flags=pygame.BLEND_RGB_ADD)
+            scale = 2 if enemy.is_boss else 1
+            width = ts * scale
+            height = max(1, width - int(5 * scale * impact))
             if enemy.is_boss:
-                big = pygame.transform.scale(tmp, (ts * 2, ts * 2))
+                big = pygame.transform.scale(tmp, (width, height))
                 blit_x, blit_y = x - ts // 2, y - ts // 2
-                self._game_surf.blit(big, (blit_x, blit_y))
+                self._game_surf.blit(big, (blit_x, blit_y + width - height))
                 bw = ts * 2 - 4
                 ratio = max(0.0, enemy.hp / enemy.max_hp)
-                _r(self._game_surf, (70, 20, 20), blit_x + 2, blit_y + 2, bw, 5)
+                # Float the miniature HP bar above the crown, not across the art.
+                bar_y = max(2, blit_y - 6)
+                _r(self._game_surf, (70, 20, 20), blit_x + 2, bar_y, bw, 4)
                 if ratio > 0:
                     hc = (200 + int(55*(1-ratio)), int(210*ratio), 40)
-                    _r(self._game_surf, hc, blit_x + 2, blit_y + 2, max(1, int(bw*ratio)), 5)
+                    _r(self._game_surf, hc, blit_x + 2, bar_y, max(1, int(bw*ratio)), 4)
             else:
-                self._game_surf.blit(tmp, (x, y))
+                if hurt:
+                    tmp = pygame.transform.scale(tmp, (width, height))
+                self._game_surf.blit(tmp, (x, y + width - height))
                 if not enemy.is_prop:
                     draw_hp_bar(self._game_surf, x, y, enemy.hp, enemy.max_hp)
+            if hurt and not enemy.is_prop:
+                # Bounded, deterministic pixel sparks surrounding the actual sprite.
+                # Draw only while struck; preserve palette and advanced warning marker.
+                spread = int((1.0-impact)*10)
+                radius = width//2 + 2 + spread
+                center_x, center_y = x+ts//2, y+ts//2
+                col = (255, 219, 137) if impact > .55 else (214, 137, 87)
+                for dx, dy in ((-1,-1),(1,-1),(-1,1),(1,1)):
+                    sx, sy = center_x+dx*radius*3//4, center_y+dy*radius*3//4
+                    pygame.draw.line(self._game_surf,col,(sx,sy),(sx+dx*3,sy+dy*3),2)
         else:
             fn(self._game_surf, x, y, enemy.color, ticks)
             if not enemy.is_prop:            # 프롭은 HP 바 없음
                 draw_hp_bar(self._game_surf, x, y, enemy.hp, enemy.max_hp)
+        # Directional blue shield reflects the actual damage rule.
+        guard = enemy.guard_facing
+        if guard:
+            gx, gy = guard
+            mx, my = x + ts // 2 + gx * (ts // 2 - 3), y + ts // 2 + gy * (ts // 2 - 3)
+            px, py = gy * (ts // 3), -gx * (ts // 3)
+            col = (210, 245, 255) if enemy.guard_flash_ms else (75, 180, 255)
+            pygame.draw.line(self._game_surf, col, (mx-px, my-py), (mx+px, my+py), 3)
+        if enemy.tactical_ai and enemy.guardian_recovery_ms > 0:
+            pygame.draw.ellipse(self._game_surf, (80, 230, 160),
+                                 (x-4, y+ts-11, ts+8, 15), 3)
+        if enemy.tactical_ai and enemy.phase_two:
+            pygame.draw.ellipse(self._game_surf, (255, 120, 65),
+                                 (x-3, y+ts-10, ts+6, 12), 2)
         # 공격 전조 '!' 마커 (회피 타이밍 안내)
         if telegraphing:
-            pygame.draw.rect(self._game_surf, (255,155,85), (x+1,y+1,ts-2,ts-2),2)
+            pygame.draw.rect(self._game_surf, (70,235,155) if enemy.support_casting else (255,155,85),
+                             (x+1,y+1,ts-2,ts-2),2)
             mx = x + ts // 2
             my = y - (ts // 2 + 4 if enemy.is_boss else 2)
             _r(self._game_surf, (255, 220, 60), mx - 1, my - 9, 3, 6)

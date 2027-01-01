@@ -1,5 +1,33 @@
 # Changelog
 
+## v3.6.0 — Combat, Clarity & Onboarding / 전투·시인성·초반 안내
+
+### English
+- **A safe practice before the memory battle** — new solo characters can try movement, basic attack and skill inputs in a foe-free arena with no timer. Enter or the Start button begins the original waves with clean HP/SP and practice state discarded.
+- **Readable controls when hit** — the dungeon control hint is composited on an opaque, dark matte so that transparent font color cannot turn into a solid pale rectangle; the boss hint remains clear of the HP bar.
+- **Art, voice and performance** — polished pixel avatars, monster silhouettes, stone and biome lighting, title and HUD, original short resident babble, and deferred loading of existing soundtrack tracks. A successful three-hit basic chain primes a 20% attack-skill SP discount for four seconds.
+- **Basic attack → SP → skill → basic** — basic attack inputs are free in campaign dungeons, successful hits restore up to 10 SP (16 for a melee finisher), adjusted for attack cadence. Misses, props, and additional targets do not multiply recovery. Skills, lunges and backsteps still consume SP; drive cancels remain available.
+- **Choose when to spend** — ordinary kills restore 5% of max SP, elites 15%, bosses refill it; kill-chain bonus is capped in campaign. Failed skills refund only their actual charge. Speed Mage retains a meaningful mobility discount, instead of near-free campaign blink.
+- **Distinct solo-campaign enemies** — shields mitigate frontal basic strikes without invulnerability; approach from the side, attack during their recovery, or use a paid skill. Flankers use bounded obstacle-aware routes; ranged foes retreat during downtime and mark the attack tile; support casters announce interruptible, limited heals.
+- **Readable boss escalation** — participating bosses announce a second phase at half health, alternate their skills, show fixed charge danger and dodgeable hexes, and cannot have their special countdown permanently denied by basic hitstun.
+- **Feedback polish** — directional blue shield, amber threat tiles, green healing marks, red boss warnings, phase banner, and separate positions for guard and SP feedback. Existing art and sound assets retained.
+- **Unblocked boss exit** — the solo dungeon reward portal no longer occupies a chokepoint required to reach the exit. Existing town portals relocate safely, or are cleared when no safe placement is available.
+- Memory prologue, Endless Survival and Daily retain their legacy SP economy. Tactical enemy changes are solo-campaign only; cooperative campaign uses the new basic SP rules with old enemy behavior. Existing saves use the same schema.
+
+### 한국어
+- **기억 전투 전에 안전 연습** — 신규 싱글 캐릭터는 적과 제한 시간이 없는 연습 공간에서 이동·기본 공격·스킬 입력을 익힐 수 있습니다. Enter 또는 시작 버튼을 누르면 연습 상태를 초기화하고 기존 웨이브를 시작합니다.
+- **피격 순간에도 선명한 조작 안내** — 던전 조작 안내 문구를 불투명한 어두운 배경에 합성하여 투명 폰트 색이 밝은 직사각형으로 나타나는 현상을 방지합니다. 보스 체력 표시와 겹치지 않도록 유지합니다.
+- **아트·주민 음성·성능** — 픽셀 캐릭터·몬스터·석조와 지역별 조명·HUD를 개선하고 주민별 짧은 오리지널 비언어 음성을 추가했습니다. 기존 배경음악 로딩은 필요한 시점으로 미뤘으며, 3타 적중 연계 시 4초 동안 공격 스킬 SP가 20% 할인됩니다.
+- **기본 공격 → SP 회복 → 스킬 연계** — 본편 던전에서 기본 공격은 무료입니다. 적중당 최대 SP 10, 근접 3타 피니셔 최대 16을 회복하며 공속에 맞춰 조정합니다. 빗나감·프롭·광역 다단 적중으로 회복이 증식하지 않습니다. 스킬과 런지·백스텝은 SP를 소비하며 드라이브 캔슬은 유지됩니다.
+- **자원을 쓸 타이밍의 선택** — 일반 처치 시 최대 SP의 5%, 엘리트 15%, 보스 100%를 회복합니다. 본편 연쇄 처치 회복량을 제한하고 실패한 스킬은 실제 소비량만 환불합니다. 스피드 마법사는 이동기 할인을 유지하지만 본편에서는 SP 소비가 필요합니다.
+- **역할별 싱글 던전 몬스터** — 방패병은 정면 기본 공격만 완화하며 측후면, 공격 전후 빈틈, 스킬로 공략할 수 있습니다. 측면형 적은 장애물을 고려해 접근하고, 원거리 적은 공격 사이에 거리를 벌리며 목표 타일을 예고합니다. 지원형 적은 중단할 수 있는 제한된 회복 마법을 사용합니다.
+- **읽을 수 있는 보스 전투** — 일부 보스는 HP 절반에서 2단계를 예고하고, 같은 기술을 연속 사용하기보다 교대합니다. 돌진과 저주를 보고 회피할 수 있으며 잦은 기본 공격만으로 보스 특수 패턴을 영구히 막을 수 없습니다.
+- **피드백 정리** — 방패 방향의 파란 선, 황색 일반 공격 예고, 녹색 회복 예고, 적색 보스 범위, 2단계 배너와 겹치지 않는 GUARD/SP 표시를 추가했습니다. 기존 아트·사운드는 유지했습니다.
+- **수호자 처치 후 출구 보장** — 싱글 던전의 자동 마을 귀환 포탈이 출구로 이어지는 유일한 통로를 막지 않도록 배치합니다. 안전한 위치가 없으면 출구를 우선하고 기존 방해 포탈을 정리합니다.
+- 프롤로그·무한 생존·일일 도전의 기존 SP 흐름은 유지합니다. 전술 AI는 싱글 본편 한정이며 협동 본편은 새로운 기본 SP 규칙과 기존 적 AI를 사용합니다. 저장 형식은 변경하지 않았습니다.
+
+**Release candidate:** 검증 빌드는 실제 배포 전 별도 프로필·오프라인 회귀·실제 플레이를 검증합니다.
+
 ## v3.5.0 — Echoes of Lost Power / 잊힌 힘의 메아리
 
 ### English

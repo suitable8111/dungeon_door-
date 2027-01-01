@@ -35,8 +35,7 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: |
-          python tools/test_prologue.py
-          python tools/test_echo_guidance.py
+          python tools/run_release_regression.py
 
       # ── Steam 도전과제 연동 (App ID 4718470) — 실패해도 빌드는 계속 ──
       - name: Install SteamworksPy (optional)
@@ -145,9 +144,7 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: |
-          python tools/test_prologue.py
-          python tools/test_chapter_redesign.py
-          python tools/test_echo_guidance.py
+          python tools/run_release_regression.py
 
       # steamworks 파이썬 패키지가 있어야 spec이 번들에 포함(도전과제/리더보드).
       # 네이티브 dylib(SteamworksPy.dylib/libsteam_api.dylib)은 steam_libs/에 커밋됨.

@@ -40,6 +40,14 @@ for cl in CLASSES:
     g._new_game(cl,'QA',slot=1,appearance={'skin':1,'hair':1,'haircol':1},play_prologue=True)
     m=g._prologue
     assert g.state=='playing' and g.player.level==99 and g.player.char_class==cl
+    assert m.warmup and not g.dungeon.enemies and m.wave==0
+    g._update_enemies(5000);prologue.tick(g,90001)
+    assert g.state=='playing' and m.elapsed==0 and g.player.hp==240
+    g._render()
+    # Real Enter event begins the original waves after the safe practice screen.
+    raw(pygame.K_RETURN)
+    m=g._prologue
+    assert not m.warmup and not m.started and g.player.hp==240 and g.player.stamina==180
     assert len(g.dungeon.enemies)==prologue.WAVES[0]
     before=bytes(str(g.achievements.__dict__.get('_stats',{})), 'utf-8')
     positions=[(e.x,e.y,e.hp) for e in g.dungeon.enemies]
@@ -91,6 +99,7 @@ raw(pygame.K_ESCAPE); raw(pygame.K_t)
 assert g.state=='menu' and g._prologue is None and path.read_bytes()==old
 print('PASS pause/resume/title: no old slot overwrite or level-99 save')
 g._new_game('warrior','Waves',slot=1,play_prologue=True)
+prologue.begin_waves(g)
 g._prologue.started=True
 for e in list(g.dungeon.enemies):defeat(e)
 prologue.tick(g,1300)
@@ -106,6 +115,7 @@ g._continue_game(3)
 assert g._prologue is None and g.player.level==1 and g._opening_wait_action
 print('PASS skip retains ordinary tutorial, confirmation input barrier, clean resume + first-action grace')
 g._new_game('warrior','Limit',slot=4,play_prologue=True)
+prologue.begin_waves(g)
 g._prologue.started=True
 prologue.tick(g,90001); assert g.state=='prologue_loss'
 prologue.finish(g); g.floor=5

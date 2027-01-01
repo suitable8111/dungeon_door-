@@ -28,6 +28,10 @@ class Memory:
     door: bool = False
     loss_ms: float = 0.0
     skipped: bool = False
+    warmup: bool = True
+    practiced_move: bool = False
+    practiced_attack: bool = False
+    practiced_skill: bool = False
 
 def loc(ko, en):
     return ko if get_lang() == 'ko' else en
@@ -38,8 +42,8 @@ WAVE_TIME_MS = (14000, 18000, 22000)
 REINFORCEMENTS = (5, 6, 7)
 CAP_MS = 90000
 
-def start(g):
-    g._prologue = Memory()
+def start(g, warmup=True):
+    g._prologue = Memory(warmup=warmup)
     d = Dungeon(25, 19)
     for y in range(1, 18):
         for x in range(1, 24):
@@ -80,7 +84,21 @@ def start(g):
     g._tut_queue.clear()
     g.messages = [(loc('잊힌 기억 — 봉인된 문을 찾으라.', 'A forgotten memory. Find the sealed door.'), 'good')]
     g.state = 'playing'
-    spawn(g)
+    if not warmup:
+        spawn(g)
+
+def begin_waves(g):
+    """Discard the harmless warm-up instance; create exactly the original wave encounter.
+
+    Fresh production constructor clears all practice HP/SP/cooldown/buff/particle state.
+    No existing slot deletion and no Lv99 save.
+    """
+    if not g._prologue.warmup:
+        return
+    identity=(g._char_class,g._char_name,g._save_slot,dict(g._char_appearance))
+    g._new_game(identity[0],identity[1],identity[2],identity[3],play_prologue=True,
+                preserve_existing=True,prologue_warmup=False)
+
 
 def spawn(g):
     m = g._prologue
@@ -140,7 +158,7 @@ def tick(g,dt):
     if g.state == 'prologue_loss':
         m.loss_ms+=dt
         return
-    if g.state != 'playing' or not m.started: return
+    if g.state != 'playing' or m.warmup or not m.started: return
     m.elapsed += dt
     if m.elapsed >= CAP_MS or not g.player.is_alive():
         loss(g)
@@ -207,6 +225,10 @@ def events(g,dt):
                 if ev.key in (pygame.K_RETURN,pygame.K_KP_ENTER) and m.loss_ms>=1400: finish(g); return
             elif ev.key==pygame.K_ESCAPE:
                 g.state='playing' if g.state=='prologue_pause' else 'prologue_pause'
+            elif g.state == 'playing' and m.warmup and ev.key in (pygame.K_RETURN,pygame.K_KP_ENTER):
+                g.input.update(dt)  # consume held Enter before the fresh arena
+                begin_waves(g)
+                return
             elif ev.key==pygame.K_f:
                 loss(g,True)
             elif g.state=='prologue_pause' and ev.key==pygame.K_t:
@@ -215,18 +237,38 @@ def events(g,dt):
             if g.state=='prologue_loss' and m.loss_ms>=1400 and button().collidepoint(ev.pos):
                 finish(g); return
             if g.state=='playing' and skip_button().collidepoint(ev.pos): loss(g,True)
+            elif g.state=='playing' and m.warmup and warmup_button().collidepoint(ev.pos):
+                g.input.update(dt)
+                begin_waves(g)
+                return
     actions=g.input.update(dt)
     if initial==g.state=='playing':
         for action in actions:
             if action.get('type') in ('move','attack','skill','combo_skill','ultimate'):
-                m.started=True
-                g._process(action)
+                if m.warmup:
+                    # The practice arena has no enemies or wave clock. Actual
+                    # movement / attack / skill paths still execute, then are
+                    # discarded when the player explicitly begins.
+                    kind=action.get('type')
+                    before=(g.player.x,g.player.y)
+                    g._process(action)
+                    if kind=='move' and before!=(g.player.x,g.player.y):
+                        m.practiced_move=True
+                    elif kind=='attack':
+                        m.practiced_attack=True
+                    elif kind in ('skill','combo_skill','ultimate'):
+                        m.practiced_skill=True  # input seen; not a claim every skill hits empty air
+                else:
+                    m.started=True
+                    g._process(action)
                 if g.state!='playing': break
 
 def button():
     return pygame.Rect(260,GAME_Y+418,280,48)
 def skip_button():
     return pygame.Rect(GAME_W-132,GAME_Y+GAME_H-43,122,32)
+def warmup_button():
+    return pygame.Rect(GAME_W//2-107,GAME_Y+GAME_H-47,214,36)
 
 def draw(g):
     m=g._prologue
@@ -245,6 +287,27 @@ def draw(g):
         panel(left);panel(right)
         label(loc('프롤로그 • 잊힌 힘','PROLOGUE • LOST POWER'),md,cream,20,GAME_Y+13)
         label(loc('기억 속 레벨 99','MEMORY LEVEL 99'),sm,gold,20,GAME_Y+34)
+        if m.warmup:
+            label(loc('안전 연습','SAFE PRACTICE'),md,cream,right.x+9,right.y+5)
+            label(loc('적 없음 • 시간 제한 없음','NO FOES / NO TIMER'),sm,gold,right.x+9,right.y+30)
+            box=pygame.Rect(16,GAME_Y+68,GAME_W-32,116)
+            panel(box)
+            label(loc('먼저 조작을 익혀보세요. 전투는 직접 시작합니다.',
+                      'Try the controls. Start the battle when you are ready.'),md,cream,box.centerx,box.y+17,True)
+            move_key='WASD' if g.input.wasd_move else loc('방향키','Arrows')
+            skill_key='SHIFT+WASD' if g.input.wasd_move else 'W/A/S/D'
+            prompts=((m.practiced_move,loc(f'{move_key} 이동',f'{move_key} Move')),
+                     (m.practiced_attack,loc('SPACE 기본 공격','SPACE Basic attack')),
+                     (m.practiced_skill,loc(f'{skill_key} 스킬 입력',f'{skill_key} Skills')))
+            for row,(done,txt) in enumerate(prompts):
+                label(('[OK] ' if done else '[  ] ')+txt,sm,gold if done else dim,box.x+16,box.y+37+row*19)
+            label(loc('스킬은 SP를 사용합니다. R 궁극기','Skills spend SP. R Ultimate.'),sm,dim,box.x+320,box.y+38)
+            label(loc('전투 시작 시 HP/SP 초기화','HP/SP reset when battle begins.'),sm,dim,box.x+320,box.y+61)
+            label(loc('일부 스킬은 대상이 필요합니다.','Some skills require a target.'),sm,dim,box.x+320,box.y+84)
+            panel(warmup_button(),gold,(48,30,65))
+            label(loc('ENTER 전투 시작','ENTER Begin battle'),md,cream,*warmup_button().center,True)
+            panel(skip_button());label(loc('F 건너뛰기','F Skip'),md,dim,*skip_button().center,True)
+            return
         label(f'WAVE {m.wave}/3  |  {m.kills} K.O.',md,cream,right.x+9,right.y+5)
         r=pygame.Rect(right.x+10,right.y+30,right.w-20,6)
         pygame.draw.rect(s,(61,49,80),r,border_radius=3)

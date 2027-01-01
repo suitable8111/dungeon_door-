@@ -1,8 +1,7 @@
 """절차적 사운드 + BGM (외부 파일·numpy 불필요).
 
-BGM은 매번 순수 Python으로 합성하므로(수십 초 소요) 최초 1회 생성 후
-사용자 데이터 폴더에 wav로 캐싱한다 — 배포물에는 오디오 파일을 넣지
-않는 절차적 설계를 유지하면서, 두 번째 실행부터는 즉시 로드되게 한다."""
+BGM은 필요한 트랙만 최초 방문 시 합성하고 사용자 데이터 폴더에 wav로 캐싱한다.
+이후 같은 트랙은 즉시 로드되며 게임 시작 시 미방문 테마 전체를 생성하지 않는다."""
 import math
 import os
 import random
@@ -83,9 +82,9 @@ def _mix(*layers):
     return [max(-32767, min(32767, sum(l[i] if i < len(l) else 0 for l in layers))) for i in range(n)]
 
 
-def _noise(ms, vol=0.3, rate=44100):
+def _noise(ms, vol=0.3, rate=44100, *, rng=random):
     n = int(rate * ms / 1000)
-    return [max(-32767, min(32767, int(32767 * vol * (1 - i/n) * (random.random()*2-1)))) for i in range(n)]
+    return [max(-32767, min(32767, int(32767 * vol * (1 - i/n) * (rng.random()*2-1)))) for i in range(n)]
 
 
 def _fit_len(frames, n):
@@ -157,47 +156,55 @@ class BGMPlayer:
         return sound
 
     def _build(self):
+        """Register existing music builders; load only the track actually requested.
+        Never synthesize all 20 unvisited themes before the title screen. Existing
+        cache keys, PCM, layers and playback logic remain unchanged.
+        """
+        self._track_builders = {}
+        self._failed_tracks = set()
         if os.environ.get('DD_NO_BGM'):
-            return                       # 헤드리스 테스트: 절차 BGM 생성 생략(고속화)
+            return
         r, ch = self._rate, self._ch
+        self._track_builders = {
+            'menu': lambda: self._menu(r, ch),
+            'boss': lambda: self._boss(r, ch),
+            'shop': lambda: self._shop(r, ch),
+            'town': lambda: self._town(r, ch),
+        }
+        _builders = [self._theme_0, self._theme_1, self._theme_2, self._theme_3,
+                     self._theme_4, self._theme_5, self._theme_6, self._theme_7,
+                     self._theme_8, self._theme_9, self._theme_10, self._theme_11,
+                     self._theme_12, self._theme_13, self._theme_14, self._theme_15,
+                     self._theme_16, self._theme_17, self._theme_18, self._theme_19]
+        self._track_builders.update({f'theme_{i}': lambda fn=fn: fn(r, ch)
+                                     for i, fn in enumerate(_builders)})
+
+    def _ensure_track(self, name):
+        """Synchronous one-track cache miss, bounded to one scene. The mixer is
+        used on the main thread; failure degrades to silence (no per-frame retry).
+        """
+        if name in self._sounds or name in self._failed_tracks:
+            return
+        builder = self._track_builders.get(name)
+        if builder is None:
+            return
         try:
-            self._sounds = {
-                'menu':   self._cached_or_build('menu', lambda: self._menu(r, ch)),
-                'boss':   self._cached_or_build('boss', lambda: self._boss(r, ch)),
-                'shop':   self._cached_or_build('shop', lambda: self._shop(r, ch)),
-                'town':   self._cached_or_build('town', lambda: self._town(r, ch)),
-            }
-            # 테마 BGM — 20개 (50층 단위)
-            _builders = [
-                self._theme_0,  self._theme_1,  self._theme_2,  self._theme_3,
-                self._theme_4,  self._theme_5,  self._theme_6,  self._theme_7,
-                self._theme_8,  self._theme_9,  self._theme_10, self._theme_11,
-                self._theme_12, self._theme_13, self._theme_14, self._theme_15,
-                self._theme_16, self._theme_17, self._theme_18, self._theme_19,
-            ]
-            for i, fn in enumerate(_builders):
-                calm_sound = self._cached_or_build(f'theme_{i}', lambda fn=fn: fn(r, ch))
-                self._sounds[f'theme_{i}'] = calm_sound
-                if i == 0:
-                    # theme_0은 수작업 전투 레이어(_theme_0_combat, 사용자 검수 완료본)
-                    combat_sound = self._cached_or_build(
-                        'theme_0_combat', lambda: self._theme_0_combat(r, ch))
-                    self._layered['theme_0'] = {'calm': calm_sound, 'combat': combat_sound}
-                    continue
-                target_n = len(calm_sound.get_raw()) // 2 // ch  # calm과 완전히 같은 길이로 맞춤
-                root = self._THEME_ROOTS[i]
-                combat_sound = self._cached_or_build(
-                    f'theme_{i}_combat',
-                    lambda root=root, tn=target_n: _wave(self._derive_combat_layer(r, root, tn), ch))
-                self._layered[f'theme_{i}'] = {'calm': calm_sound, 'combat': combat_sound}
-            # 보스전 3번째 레이어 — 체력이 낮을수록 스며드는 발악(enrage) 레이어
-            boss_sound = self._sounds['boss']
-            boss_n = len(boss_sound.get_raw()) // 2 // ch
-            enrage_sound = self._cached_or_build(
-                'boss_enrage', lambda: _wave(self._boss_enrage_layer(r, boss_n), ch))
-            self._layered['boss'] = {'calm': boss_sound, 'combat': enrage_sound}
+            sound = self._cached_or_build(name, builder)
+            self._sounds[name] = sound
+            r, ch = self._rate, self._ch
+            if name == 'boss':
+                n = len(sound.get_raw()) // 2 // ch
+                layer = self._cached_or_build('boss_enrage', lambda: _wave(self._boss_enrage_layer(r, n), ch))
+                self._layered[name] = {'calm': sound, 'combat': layer}
+            elif name.startswith('theme_'):
+                i = int(name.split('_',1)[1])
+                n = len(sound.get_raw()) // 2 // ch
+                # Preserve the user-reviewed special B1 combat layer verbatim.
+                combat_builder = (lambda: self._theme_0_combat(r, ch)) if i == 0 else (lambda: _wave(self._derive_combat_layer(r, self._THEME_ROOTS[i], n), ch))
+                layer = self._cached_or_build(name+'_combat', combat_builder)
+                self._layered[name] = {'calm': sound, 'combat': layer}
         except Exception:
-            pass
+            self._failed_tracks.add(name)
 
     @staticmethod
     def _derive_combat_layer(r, root, target_n):
@@ -222,8 +229,9 @@ class BGMPlayer:
 
         hits = []
         reps = max(1, int(target_n / r / 1.3) + 1)
+        rng = random.Random(f"bgm-theme-{root}-{r}-{target_n}")
         for _ in range(reps):
-            hits += _noise(80, 0.10, r) + [0] * int(r * 1.2)
+            hits += _noise(80, 0.10, r, rng=rng) + [0] * int(r * 1.2)
         return _fit_len(_mix(pulse, urgent, hits), target_n)
 
     @staticmethod
@@ -241,8 +249,9 @@ class BGMPlayer:
 
         hits = []
         reps = max(1, int(target_n / r / 0.9) + 1)
+        rng = random.Random(f"bgm-boss-{r}-{target_n}")
         for _ in range(reps):
-            hits += _noise(70, 0.14, r) + [0] * int(r * 0.8)
+            hits += _noise(70, 0.14, r, rng=rng) + [0] * int(r * 0.8)
         return _fit_len(_mix(pulse, shriek, hits), target_n)
 
     # ── 공통 빌더 헬퍼 ──────────────────────────────────────────────
@@ -279,8 +288,9 @@ class BGMPlayer:
         urgent_mel = _seq(([(440,250),(0,80),(392,250),(0,80),(349.2,300),(0,150),
                             (440,250),(0,80),(466,350),(0,300)]) * 6, 0.06, 'saw', r)
         hits = []
+        rng = random.Random(f"bgm-first-theme-{r}-{target_n}")
         for _ in range(9):
-            hits += _noise(90, 0.12, r) + [0] * int(r * 1.4)
+            hits += _noise(90, 0.12, r, rng=rng) + [0] * int(r * 1.4)
         combat_mix = _fit_len(_mix(pulse, urgent_mel, hits), target_n)
         return _wave(combat_mix, ch)
 
@@ -553,6 +563,7 @@ class BGMPlayer:
     # ---- 공개 API ------------------------------------------------
 
     def play(self, name):
+        self._ensure_track(name)
         if name in self._layered:
             self._play_layered(name)
             return
@@ -652,6 +663,10 @@ class AudioManager:
         self.enabled   = False
         self._sounds: dict[str, list] = {}  # name -> [Sound, Sound, Sound]
         self._sfx_vol  = 0.8
+        self._npc_voice_channel = None
+        self._npc_voice_sound = None
+        self._npc_voice_key = None
+        self._npc_voice_t = -10000
         self._rate     = 44100
         self._channels = 2
         self.bgm: BGMPlayer | None = None
@@ -766,8 +781,44 @@ class AudioManager:
             except Exception:
                 pass
 
+    def stop_npc_voice(self):
+        ch = self._npc_voice_channel
+        try:
+            if ch and ch.get_sound() is self._npc_voice_sound:
+                ch.fadeout(45)
+        except Exception:
+            pass
+
+    def play_npc_voice(self, npc_id, text='안녕하세요.'):
+        """One short original nonverbal greeting; no per-frame or RNG effects."""
+        if not self.enabled or self._sfx_vol <= 0:
+            return
+        try:
+            now = pygame.time.get_ticks()
+            key = (npc_id, str(text))
+            if key == self._npc_voice_key and now - self._npc_voice_t < 500:
+                return
+            from core.npc_voice import chatter_pcm
+            self.stop_npc_voice()
+            if pygame.mixer.get_num_channels() < 10:
+                pygame.mixer.set_num_channels(10)
+            ch = pygame.mixer.Channel(9)
+            snd = _wave(chatter_pcm(npc_id, str(text), self._rate), self._channels)
+            ch.set_volume(self._sfx_vol * .62)
+            ch.play(snd)
+            self._npc_voice_channel, self._npc_voice_sound = ch, snd
+            self._npc_voice_key, self._npc_voice_t = key, now
+        except Exception:
+            pass
+
     def set_sfx_volume(self, vol):
         self._sfx_vol = max(0.0, min(1.0, vol))
+        if self._npc_voice_channel:
+            try:
+                if self._npc_voice_channel.get_sound() is self._npc_voice_sound:
+                    self._npc_voice_channel.set_volume(self._sfx_vol * .62)
+            except Exception:
+                pass
         for variants in self._sounds.values():
             for s in variants:
                 if s:

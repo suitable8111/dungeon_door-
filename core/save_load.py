@@ -160,6 +160,7 @@ def save_game(player, floor, skill_mgr, unlocked_combos=None, skill_books=None,
             'pet_type':  player.pet_type,
             'pet_level': player.pet_level,
             'pet_stones': player.pet_stones,
+            'quick_slot_keys': player.quick_slot_keys(),
             'inventory': [
                 {'key': item.key, 'enhance_level': item.enhance_level,
                  'durability': item.durability,

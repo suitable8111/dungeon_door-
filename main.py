@@ -29,6 +29,9 @@ def _packaged_smoke_test():
                 game._new_game(play_prologue=True, char_name="BuildSmoke")
                 assert game._prologue and game.player.level == 99
                 game._render()
+                assert game._prologue.warmup and not game.dungeon.enemies
+                prologue.begin_waves(game)
+                assert not game._prologue.warmup
                 game._process({"type": "attack"})
                 assert game._prologue.kills >= 1
                 assert not save_load.has_save(1)

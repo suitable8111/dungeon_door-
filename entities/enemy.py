@@ -1,4 +1,5 @@
 import random
+from collections import deque
 from entities.entity import Entity
 from core.combat import roll_damage
 from core.constants import TILE_SIZE
@@ -22,6 +23,20 @@ ELITE_AFFIXES = {
 }
 ELITE_XP_MUL   = 2.5
 ELITE_GOLD_MUL = 3
+
+# Candidate: named roles, not global difficulty inflation. Unknown enemies remain
+# exactly on the original chase/windup pattern. Only the solo campaign opts in.
+_TACTICAL_ROLES = {
+    **dict.fromkeys(('shield_skeleton', 'steel_knight'), 'shield'),
+    **dict.fromkeys(('bat', 'spider', 'ghost', 'shadow_stalker', 'assassin',
+                     'ambusher', 'thief', 'blood_bat'), 'flanker'),
+    **dict.fromkeys(('archer_skeleton', 'poison_sprite', 'wizard', 'death_mage'), 'ranged'),
+    **dict.fromkeys(('bone_wizard', 'curse_mage', 'illusionist'), 'support'),
+    **dict.fromkeys(('centipede', 'rock_golem', 'chain_beast', 'giant_zombie', 'orc',
+                     'troll', 'grave_titan', 'mace_knight', 'stomp_exec', 'dragon'), 'bruiser'),
+    **dict.fromkeys(('spear_skeleton', 'corpse_flower', 'whip_master', 'soul_absorber'), 'ranged'),
+}
+_CARDINAL = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
 class Enemy(Entity):
@@ -60,6 +75,26 @@ class Enemy(Entity):
         # 예고 중인 보스 스킬: {'skill', 'ms', 'tx', 'ty'} — 위험 구역 표시용
         self._pending_skill = None
 
+        self.tactical_ai = False
+        self.role = 'boss' if self.is_boss else _TACTICAL_ROLES.get(self.key, 'normal')
+        self.phase_two = False
+        self.first_guardian = False
+        self.guardian_recovery_ms = 0
+        self._guardian_activated = False
+        self.guardian_entry_level = None
+        self._last_boss_skill = None
+        self._role_attack_target = None
+        self._guard_facing = None
+        self._guard_open_ms = 0
+        self._guard_turn_ms = 0
+        self.guard_flash_ms = 0
+        self._retreat_cd_ms = 0
+        self._role_recovery_ms = 0
+        self._flank_side = -1 if (x + y) % 2 else 1
+        self._support_pending = None
+        self._support_cd_ms = 1800
+        self._support_charges = 2
+
         self.is_bounty    = False  # 현상금 마커(20층+, 처치해야 던전 문이 열림)
         self.staggered_ms = 0
         self.slowed_ms    = 0     # 둔화(펫 디버프) 잔여 시간
@@ -76,6 +111,22 @@ class Enemy(Entity):
 
         self._move_t   = random.uniform(0, self.move_ms)
         self._attack_t = random.uniform(0, self.attack_ms)
+
+    def configure_first_guardian(self, entry_level=5):
+        """Solo B5: entry-level durability, never changes during an encounter."""
+        if self.first_guardian:
+            return
+        self.first_guardian = True
+        self.guardian_entry_level = max(1, min(8, int(entry_level)))
+        # Early Lv3–5 builds get meaningful but more approachable health.
+        # High Lv7–8 preserves the prior durability scale, without endless scaling.
+        hp = max(360, round(self.max_hp * 3.8)) + 70 * max(0, self.guardian_entry_level - 3)
+        self.max_hp = self.hp = hp
+        self._skill_t = 900
+
+    @property
+    def _guardian_early(self):
+        return self.first_guardian and self.guardian_entry_level is not None and self.guardian_entry_level <= 5
 
     # 공격 전조 시간: 빠른 적일수록 짧게, 원거리는 길게
     @property
@@ -94,6 +145,42 @@ class Enemy(Entity):
         self.hurt_ms = 140
         self.staggered_ms = max(self.staggered_ms, 90)
         self.windup_ms = 0
+        self._role_attack_target = None
+        self._support_pending = None
+
+    @property
+    def guard_facing(self):
+        """Blue edge is the actual shield direction; skills and side hits bypass."""
+        if (self.tactical_ai and self.role == 'shield' and self._guard_open_ms <= 0
+                and self.windup_ms <= 0):
+            return self._guard_facing
+        return None
+
+    def guard_damage(self, amount, from_x, from_y):
+        facing = self.guard_facing
+        if facing is None:
+            return amount
+        dx, dy = from_x - self.x, from_y - self.y
+        # Protect the front 90° cone; side/rear and skill paths deal full damage.
+        along = dx * facing[0] + dy * facing[1]
+        lateral = abs(dx * facing[1] - dy * facing[0])
+        if along > lateral:
+            self.guard_flash_ms = 220
+            return max(1, int(amount * 0.45))
+        return amount
+
+    @property
+    def support_casting(self):
+        return self.tactical_ai and self._support_pending is not None
+
+    @property
+    def anchored(self):
+        # Fixed telegraph should remain true to its displayed area.
+        return self.tactical_ai and self.is_boss and (self.first_guardian or self._pending_skill is not None)
+
+    @property
+    def role_attack_warning(self):
+        return self.tactical_ai and self._role_attack_target is not None and self.windup_ms > 0
 
     def on_hurt(self, from_x, from_y):
         """방향이 있는 피격(근접 등): 공격자 반대편으로 넉백."""
@@ -103,7 +190,19 @@ class Enemy(Entity):
         self.anim_oy += kdy * 7
 
     # ------------------------------------------------------------------ #
-    def update(self, dt_ms, dungeon, player, messages):
+    def update(self, dt_ms, dungeon, player, messages, *, tactical=False,
+               target_facing=None):
+        self.tactical_ai = bool(tactical and self.role != 'normal'
+                                and not self.is_prop and not self.flee)
+        if self.tactical_ai:
+            self._guard_open_ms = max(0, self._guard_open_ms - dt_ms)
+            self._guard_turn_ms = max(0, self._guard_turn_ms - dt_ms)
+            self.guard_flash_ms = max(0, self.guard_flash_ms - dt_ms)
+            self._retreat_cd_ms = max(0, self._retreat_cd_ms - dt_ms)
+            self._support_cd_ms = max(0, self._support_cd_ms - dt_ms)
+        else:
+            self._support_pending = None
+            self._role_attack_target = None
         # 렌더 오프셋 감쇠 (시야 밖/경직 중에도 항상)
         if self.anim_ox or self.anim_oy:
             factor = 0.975 ** dt_ms
@@ -117,7 +216,39 @@ class Enemy(Entity):
         dist = abs(player.x - self.x) + abs(player.y - self.y)
         if dist > self.aware_range:
             self.windup_ms = 0
+            self._role_attack_target = None
+            self._support_pending = None
             return None
+
+        if self.tactical_ai and self.role == 'shield' and self._guard_turn_ms <= 0:
+            dx, dy = player.x - self.x, player.y - self.y
+            if dx or dy:
+                self._guard_facing = self._direction_to(dx, dy)
+            self._guard_turn_ms = max(550, self.move_ms)
+
+        if self.tactical_ai and self._role_recovery_ms > 0:
+            self._role_recovery_ms = max(0, self._role_recovery_ms - dt_ms)
+            return None
+
+        guardian = self.tactical_ai and self.first_guardian
+        if guardian and not self._guardian_activated:
+            if self.hp < self.max_hp or (dist <= 6 and dungeon._has_los(self.x, self.y, player.x, player.y)):
+                self._guardian_activated = True
+                self._skill_t = 1400 if self._guardian_early else 900
+            else:
+                # Stay in the guardian room until the hero has line of sight.
+                # Other enemies remain real threats and can be cleared first.
+                return None
+        if guardian and self.guardian_recovery_ms > 0:
+            self.guardian_recovery_ms = max(0, self.guardian_recovery_ms - dt_ms)
+            return None
+
+        # HP threshold changes cadence, never instant extra damage.
+        if (self.tactical_ai and self.is_boss and self.boss_skills
+                and not self.phase_two and self.hp <= self.max_hp * 0.5):
+            self.phase_two = True
+            self._skill_t = min(self._skill_t, 1400)
+            messages.append((t('tactical_boss_phase', self.name), 'warn'))
 
         # 보스 스킬 예고(채널링): 제자리에서 시전 — 피격으로 끊기지 않는다
         if self._pending_skill is not None:
@@ -125,13 +256,50 @@ class Enemy(Entity):
             if self._pending_skill['ms'] <= 0:
                 pending = self._pending_skill
                 self._pending_skill = None
-                return self._exec_boss_skill(pending['skill'], dungeon,
-                                             player, messages, pending)
+                if self.tactical_ai:
+                    self._attack_t = max(self._attack_t, 650)
+                result = self._exec_boss_skill(pending['skill'], dungeon,
+                                               player, messages, pending)
+                if guardian:
+                    self.guardian_recovery_ms = ((1500 if self.phase_two else 2100)
+                                                 if self._guardian_early else (1250 if self.phase_two else 1600))
+                    self._attack_t = max(self.attack_ms, self._attack_t)
+                    self.windup_ms = 0
+                elif self.tactical_ai:
+                    self._role_recovery_ms = 800 if self.phase_two else 1100
+                return result
             return None
 
-        if self.staggered_ms > 0:
-            self.staggered_ms = max(0, self.staggered_ms - dt_ms)
+        if self.support_casting:
+            pending = self._support_pending
+            pending['ms'] -= dt_ms
+            if pending['ms'] > 0:
+                return None
+            self._support_pending = None
+            ally = pending['ally']
+            if (ally.is_alive() and ally in dungeon.enemies
+                    and self._distance(ally.x, ally.y) <= 5
+                    and dungeon._has_los(self.x, self.y, ally.x, ally.y)):
+                before = ally.hp
+                ally.heal(max(1, int(ally.max_hp * 0.14)))
+                if ally.hp > before:
+                    self._support_charges -= 1
+                    messages.append((t('tactical_heal', self.name, ally.name, ally.hp-before), 'warn'))
+                    return {'skill': 'support_heal', 'ex': ally.x, 'ey': ally.y}
             return None
+
+        was_staggered = self.staggered_ms > 0
+        if was_staggered:
+            self.staggered_ms = max(0, self.staggered_ms - dt_ms)
+            # A boss's announced special cannot be permanently denied by basic
+            # hitstun. Countdown advances while staggered, but ordinary attacks
+            # and movement are still suppressed; the full warning still plays.
+            if self.tactical_ai and self.is_boss and self.boss_skills:
+                if self._skill_t > dt_ms:
+                    self._skill_t -= dt_ms
+                    return None
+            else:
+                return None
 
         # 둔화(펫 디버프): 이동/공격 타이머가 느리게 감소
         move_factor = 1.0
@@ -153,18 +321,50 @@ class Enemy(Entity):
 
         # 보스 스킬 쿨다운
         boss_result = None
-        if self.is_boss and self.boss_skills:
+        if self.is_boss and self.boss_skills and (not guardian or self._guardian_activated):
             self._skill_t -= dt_ms
             if self._skill_t <= 0:
                 self._skill_t = self._skill_cd_ms + random.randint(-1000, 1500)
-                skill = random.choice(self.boss_skills)
-                if skill in ('charge', 'whirlwind', 'death_nova'):
-                    # 공격 스킬은 예고 후 발동 — 위험 구역을 보고 피할 수 있다
-                    self._pending_skill = {'skill': skill, 'ms': 750,
+                choices = self.boss_skills
+                if guardian:
+                    self._skill_t = ((3300 if self.phase_two else 4500)
+                                     if self._guardian_early else (2800 if self.phase_two else 3700))
+                    # Phase I teaches fixed-tile curse/area nova; phase II adds
+                    # slowdown (not inescapable summons). Existing bosses unaffected.
+                    if self.key == 'lich':
+                        choices = ['curse', 'death_nova']
+                        if self.phase_two:
+                            choices.append('slow')
+                if self.tactical_ai:
+                    if self.phase_two and not guardian:
+                        self._skill_t = max(3600, int(self._skill_t * 0.76))
+                    # Do not repeatedly trap the player with the same debuff.
+                    alternatives = [k for k in choices if k != self._last_boss_skill]
+                    choices = alternatives or choices
+                skill = random.choice(choices)
+                self._last_boss_skill = skill
+                warn = (skill in ('charge', 'whirlwind', 'death_nova') or
+                        (self.tactical_ai and skill in ('fear', 'curse', 'slow')))
+                if warn:
+                    ms = (850 if self.phase_two else 1000) if self.tactical_ai else 750
+                    if guardian:
+                        ms = ((1400 if self.phase_two else 1700)
+                              if self._guardian_early else (1250 if self.phase_two else 1500))
+                    self._pending_skill = {'skill': skill, 'ms': ms,
                                            'tx': player.x, 'ty': player.y}
-                    messages.append((t('boss_prep_' + skill, self.name), 'warn'))
+                    if self.tactical_ai:
+                        self.windup_ms = 0
+                        self._role_attack_target = None
+                        if skill == 'charge':
+                            path, tiles = self._charge_plan(dungeon, (player.x, player.y))
+                            self._pending_skill.update(path=path, tiles=tiles)
+                    prep_key = ('tactical_cast' if skill in ('fear', 'curse', 'slow')
+                                else 'boss_prep_' + skill)
+                    messages.append((t(prep_key, self.name), 'warn'))
                     return None
                 boss_result = self._exec_boss_skill(skill, dungeon, player, messages, None)
+        if was_staggered:
+            return boss_result
 
         in_range = dist <= self.attack_range
         has_los  = (self.attack_range <= 1) or dungeon._has_los(self.x, self.y, player.x, player.y)
@@ -175,7 +375,13 @@ class Enemy(Entity):
             if self.windup_ms <= 0:
                 self.windup_ms = 0
                 self._attack_t = self.attack_ms
-                if in_range and has_los:
+                target = self._role_attack_target
+                self._role_attack_target = None
+                if self.tactical_ai and self.role == 'shield':
+                    self._guard_open_ms = 720
+                elif self.tactical_ai and self.role == 'bruiser':
+                    self._role_recovery_ms = 850
+                if in_range and has_los and (target is None or target == (player.x, player.y)):
                     # 런지: 플레이어 쪽으로 튀어나갔다 제자리로
                     ldx = player.x - self.x
                     ldy = player.y - self.y
@@ -187,26 +393,179 @@ class Enemy(Entity):
                     messages.append((t('enemy_whiff', self.name), 'good'))
             return boss_result
 
+        # A support has at most two interruptible, local heals per encounter.
+        if (self.tactical_ai and self.role == 'support' and
+                self._support_charges > 0 and self._support_cd_ms <= 0
+                and self._try_support(dungeon, messages)):
+            return boss_result
+
         if in_range and has_los:
             if self._attack_t <= 0:
                 self.windup_ms = self._windup_total  # 공격 전조 시작
+                if self.tactical_ai and (not self.is_boss or guardian):
+                    min_windup = 600 if guardian else (560 if self.attack_range > 1 else 420)
+                    if self.role == 'bruiser':
+                        min_windup = 820
+                    self.windup_ms = max(min_windup, self.windup_ms)
+                    self._role_attack_target = (player.x, player.y)
+            elif (self.tactical_ai and self.role in ('ranged', 'support')
+                  and self._move_t <= 0 and self._retreat_cd_ms <= 0
+                  and dist <= max(1, self.attack_range - 2)):
+                # Retreat only during an attack's downtime, never forever.
+                if self._retreat_step(dungeon, player):
+                    self._move_t = self.move_ms
+                    self._retreat_cd_ms = 1800
         else:
             if self._move_t <= 0:
                 if dist <= self.chase_range:
-                    if dist > max(1, self.attack_range - 1):
-                        self._move_toward(player.x, player.y, dungeon, player)
+                    if dist > max(1, self.attack_range - 1) or (self.tactical_ai and not has_los):
+                        flanked = (self.tactical_ai and self.role == 'flanker'
+                                   and 2 <= dist <= 6 and target_facing is not None
+                                   and self._flank_step(dungeon, player, target_facing))
+                        if not flanked:
+                            self._move_toward(player.x, player.y, dungeon, player)
                 elif random.random() < 0.35:
                     self._move_random(dungeon, player)
                 self._move_t = self.move_ms
 
         return boss_result
 
+    @staticmethod
+    def _direction_to(dx, dy):
+        if abs(dx) >= abs(dy) and dx:
+            return (1 if dx > 0 else -1, 0)
+        return (0, 1 if dy > 0 else -1)
+
+    def _distance(self, x, y):
+        return abs(x - self.x) + abs(y - self.y)
+
+    def _retreat_step(self, dungeon, player):
+        # Stay in range and keep a clear shot; do not run behind a wall.
+        old = self._distance(player.x, player.y)
+        candidates = []
+        for dx, dy in _CARDINAL:
+            nx, ny = self.x + dx, self.y + dy
+            d = abs(nx-player.x) + abs(ny-player.y)
+            if (old < d <= self.attack_range and dungeon.is_walkable(nx, ny)
+                    and not dungeon.get_enemy_at(nx, ny)
+                    and dungeon._has_los(nx, ny, player.x, player.y)):
+                candidates.append((dx, dy))
+        return self._try_steps(candidates, dungeon, player)
+
+    def _flank_step(self, dungeon, player, facing):
+        # A short occupancy-aware route to either side of the hero. If the
+        # side is inaccessible/expensive, normal approach remains available.
+        fx, fy = facing
+        side = (-fy * self._flank_side, fx * self._flank_side)
+        goals = [(player.x + side[0], player.y + side[1]),
+                 (player.x - side[0], player.y - side[1])]
+        occupied = {(e.x, e.y) for e in dungeon.enemies
+                    if e is not self and e.is_alive()}
+        occupied.add((player.x, player.y))
+        # A route through the hero's front/rear would terminate early at melee
+        # range, so route around those two squares when trying a lateral attack.
+        occupied.add((player.x + fx, player.y + fy))
+        occupied.add((player.x - fx, player.y - fy))
+        start = (self.x, self.y)
+        max_depth = min(8, self._distance(player.x, player.y) + 2)
+        q = deque([(start, None, 0)])
+        seen = {start}
+        routes = {}
+        while q:
+            cur, first, depth = q.popleft()
+            if cur in goals and first is not None:
+                routes[cur] = first
+            if depth >= max_depth or len(routes) == 2:
+                continue
+            for dx, dy in _CARDINAL:
+                pos = (cur[0] + dx, cur[1] + dy)
+                if (pos in seen or pos in occupied
+                        or not dungeon.is_walkable(*pos)):
+                    continue
+                seen.add(pos)
+                q.append((pos, first or (dx, dy), depth + 1))
+        for goal in goals:
+            if goal in routes:
+                return self._try_steps([routes[goal]], dungeon, player)
+        return False
+
+    def _try_support(self, dungeon, messages):
+        allies = [a for a in dungeon.enemies
+                  if a is not self and a.is_alive() and not a.is_boss
+                  and not a.is_prop and not a.flee and a.role != 'support'
+                  and a.hp <= a.max_hp * 0.65
+                  and self._distance(a.x, a.y) <= 4
+                  and dungeon._has_los(self.x, self.y, a.x, a.y)]
+        if not allies:
+            return False
+        target = min(allies, key=lambda a: a.hp / a.max_hp)
+        self._support_pending = {'ms': 900, 'ally': target}
+        self._support_cd_ms = 4800
+        messages.append((t('tactical_heal_prep', self.name), 'warn'))
+        return True
+
+    def _charge_plan(self, dungeon, target):
+        # Snapshot the actual two-step path and final threatened tile.
+        # Later movement never homes to the player's new position.
+        sx, sy = self.x, self.y
+        tx, ty = target
+        path = []
+        for _ in range(2):
+            if abs(tx-sx) + abs(ty-sy) <= 1:
+                break
+            dx, dy = self._direction_to(tx-sx, ty-sy)
+            nx, ny = sx + dx, sy + dy
+            if not dungeon.is_walkable(nx, ny) or dungeon.get_enemy_at(nx, ny):
+                break
+            sx, sy = nx, ny
+            path.append((sx, sy))
+        tiles = list(path)
+        if abs(tx-sx) + abs(ty-sy) == 1:
+            tiles.append(target)
+        return path, tiles
+
+    def _tactical_charge(self, dungeon, player, messages, pending):
+        target = (player.x, player.y)
+        hit = False
+        for pos in pending['path']:
+            if not dungeon.is_walkable(*pos) or dungeon.get_enemy_at(*pos):
+                break
+            if pos == target:
+                hit = True
+                break
+            ox, oy = self.x, self.y
+            self.x, self.y = pos
+            self._slide_from(ox, oy)
+        if target in pending['tiles'] and self._distance(*target) <= 1:
+            hit = True
+        if hit:
+            if random.random() < player.total_evasion / 100:
+                messages.append((t('boss_charge_ev', self.name), 'good'))
+            else:
+                dmg = roll_damage(self.attack, player.total_defense, 1.7)
+                player.take_damage(dmg)
+                messages.append((t('boss_charge_hit', self.name, dmg), 'bad'))
+        else:
+            messages.append((t('boss_charge_use', self.name), 'warn'))
+        return {'skill': 'charge', 'ex': self.x, 'ey': self.y}
+
+
     # ------------------------------------------------------------------ #
     def telegraph_tiles(self, dungeon):
         """예고 중인 스킬의 위험 구역 타일 목록 (렌더링용)."""
+        if self.support_casting:
+            a = self._support_pending['ally']
+            return [(a.x, a.y)] if a.is_alive() else []
+        if self.role_attack_warning:
+            return [self._role_attack_target]
         if not self._pending_skill:
             return []
         sk = self._pending_skill['skill']
+        if self.tactical_ai:
+            if sk == 'charge' and 'tiles' in self._pending_skill:
+                return self._pending_skill['tiles']
+            if sk in ('fear', 'curse', 'slow'):
+                return [(self._pending_skill['tx'], self._pending_skill['ty'])]
         if sk == 'charge':
             tiles = []
             sx, sy = self.x, self.y
@@ -222,7 +581,7 @@ class Enemy(Entity):
                     break
                 tiles.append((sx, sy))
             return tiles
-        radius = {'whirlwind': 3, 'death_nova': 5}.get(sk, 0)
+        radius = {'whirlwind': 3, 'death_nova': (3 if self.first_guardian and self.tactical_ai else 5)}.get(sk, 0)
         return [(self.x + dx, self.y + dy)
                 for dx in range(-radius, radius + 1)
                 for dy in range(-radius, radius + 1)
@@ -230,7 +589,13 @@ class Enemy(Entity):
                 and dungeon.is_walkable(self.x + dx, self.y + dy)]
 
     def _exec_boss_skill(self, skill, dungeon, player, messages, pending):
+        if (self.tactical_ai and pending and skill in ('fear', 'curse', 'slow')
+                and (player.x, player.y) != (pending['tx'], pending['ty'])):
+            messages.append((t('enemy_whiff', self.name), 'good'))
+            return None
         if skill == 'charge':
+            if self.tactical_ai and pending and 'path' in pending:
+                return self._tactical_charge(dungeon, player, messages, pending)
             target = (pending['tx'], pending['ty']) if pending else None
             return self._skill_charge(dungeon, player, messages, target)
         elif skill == 'whirlwind':
@@ -290,11 +655,13 @@ class Enemy(Entity):
 
     def _skill_death_nova(self, player, messages):
         dist = abs(player.x - self.x) + abs(player.y - self.y)
-        if dist <= 5:
+        radius = 3 if self.first_guardian and self.tactical_ai else 5
+        if dist <= radius:
             if random.random() < player.total_evasion / 100:
                 messages.append((t('boss_nova_ev', self.name), 'good'))
             else:
-                dmg = roll_damage(self.attack, player.total_defense, 1.4)
+                dmg = roll_damage(self.attack, player.total_defense,
+                                  1.2 if self.tactical_ai and self._guardian_early else 1.4)
                 player.take_damage(dmg)
                 messages.append((t('boss_nova_hit', self.name, dmg), 'bad'))
         else:
@@ -306,12 +673,12 @@ class Enemy(Entity):
         return {'skill': 'summon_undead', 'ex': self.x, 'ey': self.y, 'spawn_key': 'skeleton'}
 
     def _skill_curse(self, player, messages):
-        player.cursed_ms = 8000
+        player.cursed_ms = (3000 if self._guardian_early else 4000) if self.tactical_ai and self.first_guardian else 8000
         messages.append((t('boss_curse', self.name), 'bad'))
         return {'skill': 'curse', 'ex': self.x, 'ey': self.y}
 
     def _skill_slow(self, player, messages):
-        player.slowed_ms = 7000
+        player.slowed_ms = (3500 if self._guardian_early else 4500) if self.tactical_ai and self.first_guardian else 7000
         messages.append((t('boss_slow', self.name), 'bad'))
         return {'skill': 'slow', 'ex': self.x, 'ey': self.y}
 
@@ -372,4 +739,5 @@ class Enemy(Entity):
                 ox, oy = self.x, self.y
                 self.x, self.y = nx, ny
                 self._slide_from(ox, oy)
-                break
+                return True
+        return False

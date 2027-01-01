@@ -251,16 +251,22 @@ class SmearAnim(_Anim):
             ro = r_in + (r_out - r_in) * (0.35 + 0.65 * k)
             outer.append((cx + math.cos(a) * ro, cy + math.sin(a) * ro))
             inner.append((cx + math.cos(a) * r_in, cy + math.sin(a) * r_in))
-        pts = outer + inner[::-1]
-        ov = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
-        r, g, b = self.color
-        pygame.draw.polygon(ov, (r, g, b, int(120 * fade)), pts)
-        # 흰 코어 라인 (머리쪽 가장자리)
-        core = outer[-3:]
-        if len(core) >= 2:
-            pygame.draw.lines(ov, (255, 255, 255, int(200 * fade)), False,
-                              [(int(px), int(py)) for px, py in core], 3)
-        surf.blit(ov, (0, 0))
+        # Tight sprite-sized transparent canvas; glow edge + sharp leading arc.
+        side=int(self.radius*2)+16
+        x0,y0=int(cx-side//2),int(cy-side//2)
+        ov=pygame.Surface((side,side),pygame.SRCALPHA)
+        local=lambda points:[(int(px-x0),int(py-y0)) for px,py in points]
+        r,g,b=self.color
+        pygame.draw.polygon(ov,(r,g,b,int(108*fade)),local(outer+inner[::-1]))
+        pygame.draw.lines(ov,(r,g,b,int(105*fade)),False,local(outer),5)
+        pygame.draw.lines(ov,(r,g,b,int(220*fade)),False,local(outer),2)
+        core=outer[-4:]
+        if len(core)>=2:
+            pygame.draw.lines(ov,(255,250,235,int(245*fade)),False,local(core),2)
+        # Short secondary streak inside the arc, never changes hit range.
+        mids=[((px+cx)*0.5,(py+cy)*0.5) for px,py in outer[2:-1]]
+        if len(mids)>1:pygame.draw.lines(ov,(r,g,b,int(90*fade)),False,local(mids),1)
+        surf.blit(ov,(x0,y0))
 
 
 class ThrustSmearAnim(_Anim):
@@ -319,11 +325,12 @@ class AfterimageAnim(_Anim):
 class CalloutAnim(_Anim):
     """월드 좌표 소형 콜아웃 텍스트 — 'CANCEL!' 등 (빠른 팝 + 상승)."""
 
-    def __init__(self, x, y, text, color=(120, 230, 255)):
+    def __init__(self, x, y, text, color=(120, 230, 255), *, offset_y=0):
         super().__init__(620)
         self.x, self.y = x, y
         self.text = text
         self.color = color
+        self.offset_y = offset_y
 
     def draw(self, surf, cam_x, cam_y, font):
         t = self.t
@@ -338,7 +345,7 @@ class CalloutAnim(_Anim):
             txt = pygame.transform.scale(txt, (int(w * k), int(h * k)))
         txt = _fade_text(txt, alpha)
         sx = (self.x - cam_x) * ts + ts // 2 - txt.get_width() // 2
-        sy = (self.y - cam_y) * ts - 6 - int(_smooth(t) * 16)
+        sy = (self.y - cam_y) * ts - 6 + self.offset_y - int(_smooth(t) * 16)
         surf.blit(txt, (sx, sy))
 
 

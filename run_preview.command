@@ -2,7 +2,7 @@
 set -e
 cd "$(dirname "$0")"
 export DD_PREVIEW_OFFLINE=1
-export DD_PREVIEW_TITLE="Dungeon Door — Prologue Preview (Offline)"
+export DD_PREVIEW_TITLE="Dungeon Door — Holiday Sprint Candidate (Offline)"
 export DD_PREVIEW_DATA_DIR="$PWD/preview-data"
 mkdir -p "$DD_PREVIEW_DATA_DIR"
 if [ ! -e "$DD_PREVIEW_DATA_DIR/settings.json" ]; then

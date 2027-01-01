@@ -136,9 +136,11 @@ class HUD:
         _pf   = os.path.join(_base, 'fonts', 'PressStart2P-Regular.ttf')
         if os.path.exists(_pf):
             self.font_pixel_title = pygame.font.Font(_pf, 22)
+            self.font_pixel_menu = pygame.font.Font(_pf, 30)
             self.font_pixel_go    = pygame.font.Font(_pf, 18)
         else:
             self.font_pixel_title = None
+            self.font_pixel_menu = None
             self.font_pixel_go    = None
 
         # 타이틀 배경 이미지 (원본 크기 유지, 가로 초과분은 중앙 크롭)
@@ -329,17 +331,22 @@ class HUD:
         # ════════════════════════════════════════════════════════════
 
             # ── 타이틀 ─────────────────────────────────────────────
-            pygame.draw.rect(screen, (12, 10, 28), (p_x, p_y, p_w, 74))
-            pygame.draw.line(screen, (70, 65, 100),
-                             (p_x+20, p_y+74), (p_x+p_w-20, p_y+74))
-            title_font = self.font_pixel_title or self.font_xl
-            t1 = title_font.render("DUNGEON", True, GOLD_COLOR)
-            t2 = title_font.render("DOOR",    True, (255, 235, 120))
-            tw = t1.get_width() + 12 + t2.get_width()
-            tx = cx - tw // 2
-            ty = p_y + (74 - t1.get_height()) // 2
-            screen.blit(t1, (tx, ty))
-            screen.blit(t2, (tx + t1.get_width() + 12, ty))
+            pygame.draw.rect(screen, (19,24,37), (p_x,p_y,p_w,74))
+            pygame.draw.line(screen,(117,94,56),(p_x+20,p_y+74),(p_x+p_w-20,p_y+74))
+            title_font = self.font_pixel_menu or self.font_pixel_title or self.font_md
+            title="DUNGEON DOOR"
+            if title_font.size(title)[0]>p_w-42: title_font=self.font_pixel_title or self.font_md
+            logo=title_font.render(title,False,(250,218,147))
+            shadow=title_font.render(title,False,(99,64,36))
+            tx=cx-logo.get_width()//2;ty=p_y+27-logo.get_height()//2
+            screen.blit(shadow,(tx+2,ty+3));screen.blit(logo,(tx,ty))
+            # Small doorway mark ties to game name rather than a generic logo.
+            ax=cx;ay=p_y+57
+            pygame.draw.line(screen,(106,86,58),(ax-80,ay+5),(ax-13,ay+5))
+            pygame.draw.line(screen,(106,86,58),(ax+13,ay+5),(ax+80,ay+5))
+            pygame.draw.rect(screen,(217,176,108),(ax-7,ay-4,14,14),2)
+            pygame.draw.rect(screen,(217,176,108),(ax-4,ay-7,8,3))
+            pygame.draw.rect(screen,(217,176,108),(ax+2,ay+2,2,3))
 
             # ── 세이브 카드 (슬롯별 캐릭터) ───────────────────────
             _CLASS_COL = {'warrior': (235, 185, 60), 'archer': (120, 205, 150), 'mage': (170, 130, 245), 'axeman': (222, 120, 58)}
@@ -355,8 +362,9 @@ class HUD:
                 pygame.draw.rect(screen, bg_c, rect, border_radius=5)
                 pygame.draw.rect(screen, bd_c, rect, 2 if act else 1, border_radius=5)
                 if act:
-                    arr = self.font_md.render("▶", True, GOLD_COLOR)
-                    screen.blit(arr, (rect.left+8, rect.centery - arr.get_height()//2))
+                    pygame.draw.polygon(screen,(249,213,131),
+                                        [(rect.left+9,rect.centery-6),(rect.left+18,rect.centery),
+                                         (rect.left+9,rect.centery+6)])
                 if card.get('exists'):
                     ccol = _CLASS_COL.get(card['char_class'], (200, 200, 210))
                     # 캐릭터 미니 아바타 (피부/헤어 반영)
@@ -377,7 +385,7 @@ class HUD:
                     buttons.append((dr, f"del:{card['slot']}"))
                 else:
                     ns = self.font_lg.render(t('card_new'), True,
-                                             (120, 200, 130) if act or hov else (90, 130, 95))
+                                             (161, 230, 184) if act or hov else (137, 181, 160))
                     screen.blit(ns, (rect.centerx - ns.get_width()//2,
                                      rect.centery - ns.get_height()//2))
                     buttons.append((rect, f"slot:{card['slot']}"))
@@ -523,11 +531,15 @@ class HUD:
                 hint = self.font_sm.render(t('menu_mp_pick'), True, (150, 200, 250))
                 screen.blit(hint, (cx - hint.get_width()//2, fy))
             else:
-                hint = self.font_sm.render(t('menu_hint'), True, (60, 58, 90))
+                hint = self.font_sm.render(t('menu_hint'), True, (169,180,198))
                 screen.blit(hint, (cx - hint.get_width()//2, fy))
             # 테두리를 마지막에 그려 내용에 가리지 않게
-            pygame.draw.rect(screen, (62, 58, 92), (p_x,   p_y,   p_w,   p_h  ), 2)
-            pygame.draw.rect(screen, (38, 34, 62), (p_x+3, p_y+3, p_w-6, p_h-6), 1)
+            pygame.draw.rect(screen,(96,87,70),(p_x,p_y,p_w,p_h),2)
+            pygame.draw.rect(screen,(49,56,71),(p_x+3,p_y+3,p_w-6,p_h-6),1)
+            for fx,fy,dx,dy in ((p_x+2,p_y+2,1,1),(p_x+p_w-3,p_y+2,-1,1),
+                               (p_x+2,p_y+p_h-3,1,-1),(p_x+p_w-3,p_y+p_h-3,-1,-1)):
+                pygame.draw.line(screen,(203,169,110),(fx,fy),(fx+dx*13,fy),2)
+                pygame.draw.line(screen,(203,169,110),(fx,fy),(fx,fy+dy*13),2)
 
         # ════════════════════════════════════════════════════════════
         elif page == 'mp_help':
@@ -1039,17 +1051,52 @@ class HUD:
         screen.blit(hint, (bx + (bw - hint.get_width()) // 2, by + bh - 28))
 
     # ------------------------------------------------------------------ #
-    def render_boss_bar(self, screen, boss):
-        bx = GAME_X + 10; by = GAME_Y + 8
-        bw = GAME_W - 20; bh = 14
-        pygame.draw.rect(screen, (50, 10, 10), (bx, by, bw, bh))
-        ratio = max(0.0, boss.hp / boss.max_hp)
-        if ratio > 0:
-            fc = (200, 50, 200) if ratio > 0.5 else (220, 30, 80)
-            pygame.draw.rect(screen, fc, (bx, by, int(bw * ratio), bh))
-        pygame.draw.rect(screen, BOSS_COLOR, (bx, by, bw, bh), 1)
-        label = self.font_sm.render(t('boss_bar', boss.name, boss.hp, boss.max_hp), True, (255, 200, 255))
-        screen.blit(label, (bx, by + bh + 3))
+    def render_boss_bar(self, screen, boss, *, visible=False):
+        # Compact readable frame; preserve health and localization.
+        bx = GAME_X + 28; by = GAME_Y + 8
+        bw = GAME_W - 56; bh = 12
+        ratio = max(0.0, min(1.0, boss.hp / boss.max_hp))
+        phase_two = getattr(boss, 'phase_two', False)
+        accent = (239,117,91) if phase_two else (187,130,228)
+        frame = pygame.Rect(bx-7, by-5, bw+14, 37)
+        pygame.draw.rect(screen,(12,14,25),frame)
+        pygame.draw.rect(screen,(76,65,91),frame,1)
+        pygame.draw.rect(screen,(45,26,42),(bx,by,bw,bh))
+        w=int(bw*ratio)
+        if w:
+            pygame.draw.rect(screen,accent,(bx,by,w,bh))
+            pygame.draw.line(screen,(255,218,220),(bx,by),(bx+w-1,by))
+            pygame.draw.line(screen,(116,55,90),(bx,by+bh-1),(bx+w-1,by+bh-1))
+        pygame.draw.rect(screen,(91,76,105),(bx,by,bw,bh),1)
+        pygame.draw.line(screen,(28,21,37),(bx+bw//2,by),(bx+bw//2,by+bh-1),2)
+        label = self.font_sm.render(t('boss_bar', boss.name, boss.hp, boss.max_hp), True, (242,225,235))
+        screen.blit(label,(bx,by+bh+4))
+        if getattr(boss,'tactical_ai',False) or getattr(boss,'first_guardian',False):
+            now = pygame.time.get_ticks()
+            # UI-only reveal state, reset for each new boss object. No timers or RNG
+            # are changed in the encounter. Only show cues for visible enemies.
+            if getattr(self, '_hud_boss', None) is not boss:
+                self._hud_boss = boss
+                self._hud_boss_reveal = None
+            if visible and self._hud_boss_reveal is None:
+                self._hud_boss_reveal = now
+            text = "II" if phase_two else "I"
+            badge_col = accent
+            if visible:
+                if boss.windup_ms > 0 or boss._pending_skill is not None:
+                    text += '  ' + t('boss_hud_warning'); badge_col = (255,159,77)
+                elif boss.guardian_recovery_ms > 0:
+                    text += '  ' + t('boss_hud_opening'); badge_col = (106,235,175)
+                elif self._hud_boss_reveal is not None and 0 <= now-self._hud_boss_reveal < 1600:
+                    text += '  ' + t('boss_hud_entrance')
+                    pulse = .65 + .35*math.sin((now-self._hud_boss_reveal)*.012)**2
+                    badge_col = tuple(int(v*pulse) for v in (255,202,133))
+                    pygame.draw.rect(screen,badge_col,frame,2)
+            stage = self.font_sm.render(text,True,badge_col)
+            # Long localized names may consume the status line; never overlap HP.
+            if stage.get_width()+label.get_width()+16 > bw:
+                stage = self.font_sm.render("II" if phase_two else "I",True,badge_col)
+            screen.blit(stage,(bx+bw-stage.get_width(),by+bh+4))
 
     # ------------------------------------------------------------------ #
     def render_paused(self, screen, settings, pause_sel, mouse_pos=(0, 0),
@@ -1133,161 +1180,112 @@ class HUD:
 
     # ------------------------------------------------------------------ #
     def _top_bar(self, screen, player, floor_num, is_test_mode=False):
-        pygame.draw.rect(screen, (10, 10, 20), (0, 0, WINDOW_WIDTH, TOP_BAR_H))
-        pygame.draw.line(screen, (50, 50, 80), (0, TOP_BAR_H - 2), (WINDOW_WIDTH, TOP_BAR_H - 2))
-        pygame.draw.line(screen, (25, 25, 45), (0, TOP_BAR_H - 1), (WINDOW_WIDTH, TOP_BAR_H - 1))
+        # Fixed logical cells, independent of numeric widths. Nothing in this
+        # display accepts clicks; dungeon/view/input coordinates stay untouched.
+        bg = (14, 19, 31)
+        pygame.draw.rect(screen, bg, (0, 0, WINDOW_WIDTH, TOP_BAR_H))
+        pygame.draw.line(screen, (66, 78, 101), (0, TOP_BAR_H-2), (WINDOW_WIDTH, TOP_BAR_H-2))
+        pygame.draw.line(screen, (8, 12, 21), (0, TOP_BAR_H-1), (WINDOW_WIDTH, TOP_BAR_H-1))
 
-        cy = TOP_BAR_H // 2  # 세로 중앙
+        def panel(x,w,accent):
+            r=pygame.Rect(x,3,w,26)
+            pygame.draw.rect(screen,(21,29,43),r)
+            pygame.draw.rect(screen,(45,56,76),r,1)
+            pygame.draw.line(screen,accent,(x+1,4),(x+w-2,4))
+            return r
 
-        # ── 층 표시 ──
-        fl = self.font_md.render(f"B{floor_num}F", True, (180, 180, 220))
-        screen.blit(fl, (12, cy - fl.get_height() // 2))
-        x = 12 + fl.get_width() + 10
+        def number(text,font,width,col):
+            # Large legitimate level/XP values fit by shrinking before truncating.
+            f=font if font.size(text)[0]<=width else _load_ui_font(11)
+            return self._fit_text(f,text,width,col)
 
-        pygame.draw.line(screen, (50, 50, 75), (x, 6), (x, TOP_BAR_H - 6))
-        x += 10
+        def identity(x,w,text,accent):
+            r=panel(x,w,accent)
+            ss=number(text,self.font_md,w-6,accent)
+            screen.blit(ss,(r.centerx-ss.get_width()//2,r.centery-ss.get_height()//2))
 
-        # ── 레벨 ──
-        lv = self.font_md.render(f"Lv.{player.level}", True, XP_COLOR)
-        screen.blit(lv, (x, cy - lv.get_height() // 2))
-        x += lv.get_width() + 12
+        def gauge(x,w,label,value,ratio,col,track):
+            r=panel(x,w,col)
+            label_s=self.font_sm.render(label,True,col)
+            num=number(value,self.font_sm,w-14-label_s.get_width(),(224,232,242))
+            screen.blit(label_s,(x+6,6));screen.blit(num,(x+w-7-num.get_width(),6))
+            gx,gy,gw,gh=x+5,20,w-10,6
+            pygame.draw.rect(screen,track,(gx,gy,gw,gh))
+            fill=round(gw*max(0,min(1,ratio)))
+            if fill:
+                pygame.draw.rect(screen,col,(gx,gy,fill,gh))
+                light=tuple(min(255,c+30) for c in col)
+                pygame.draw.line(screen,light,(gx,gy),(gx+fill-1,gy))
+            pygame.draw.rect(screen,(61,74,96),(gx,gy,gw,gh),1)
 
-        pygame.draw.line(screen, (50, 50, 75), (x, 6), (x, TOP_BAR_H - 6))
-        x += 10
+        identity(5,58,f"B{floor_num}F",(222,203,149))
+        identity(67,58,f"Lv.{player.level}",(146,202,245))
+        hp_ratio=player.hp/max(1,player.max_hp)
+        hp_col=(224,88,91) if hp_ratio>=0.25 else (255,122,69)
+        gauge(129,185,"HP",f"{player.hp}/{player.max_hp}",hp_ratio,hp_col,(52,27,36))
+        st=getattr(player,'stamina',100.0);st_max=getattr(player,'stamina_max',100)
+        sp_ratio=st/max(1,st_max)
+        low=sp_ratio<0.25
+        pulse=0.5+0.5*math.sin(pygame.time.get_ticks()*0.012)
+        sp_col=(255,int(130+65*pulse),78) if low else (128,211,137)
+        gauge(318,153,"SP",f"{max(0,int(st))}/{int(st_max)}",sp_ratio,sp_col,(27,47,38))
+        xp_ratio=player.xp/max(1,player.xp_next)
+        gauge(475,153,"XP",f"{player.xp}/{player.xp_next}",xp_ratio,(92,168,234),(25,43,64))
 
-        # ── HP 바 ──
-        hp_label = self.font_sm.render("HP", True, HP_COLOR)
-        screen.blit(hp_label, (x, cy - hp_label.get_height() // 2))
-        x += hp_label.get_width() + 6
+        # Gold display rollup retains the previous presentation-only behavior.
+        shown=getattr(self,'_gold_shown',None)
+        if shown is None or abs(shown-player.gold)>500: shown=float(player.gold)
+        shown+=(player.gold-shown)*0.12
+        if abs(shown-player.gold)<0.6: shown=float(player.gold)
+        self._gold_shown=shown
+        gold_col=(255,235,130) if int(shown)!=player.gold else (237,191,89)
+        identity(632,100,f"G {int(shown)}",gold_col)
 
-        hp_bw = 140; hp_bh = 10
-        hp_by = cy - hp_bh // 2
-        ratio = max(0.0, player.hp / player.max_hp)
-        pygame.draw.rect(screen, (55, 18, 18), (x, hp_by, hp_bw, hp_bh))
-        if ratio > 0:
-            bar_col = (int(180 + 70 * (1 - ratio)), int(200 * ratio), 30)
-            pygame.draw.rect(screen, bar_col, (x, hp_by, max(1, int(hp_bw * ratio)), hp_bh))
-        pygame.draw.rect(screen, (90, 35, 35), (x, hp_by, hp_bw, hp_bh), 1)
-        hp_txt = self.font_sm.render(f"{player.hp}/{player.max_hp}", True, (210, 210, 210))
-        screen.blit(hp_txt, (x + hp_bw + 5, cy - hp_txt.get_height() // 2))
-        x += hp_bw + hp_txt.get_width() + 16
+        r=panel(736,59,(104,200,227))
+        drive=getattr(player,'drive',0.0); drive_max=getattr(player,'drive_max',3)
+        # Existing three pips; if a future profile changes the count, proportion
+        # still fits the fixed cell rather than spilling into status.
+        count=max(1,drive_max)
+        spacing=min(15,49//count)
+        px=r.centerx-(spacing*count)//2+spacing//2
+        for i in range(count):
+            f=max(0,min(1,drive-i)); size=min(5,max(1,spacing//2-1))
+            pts=[(px,r.centery-size),(px+size,r.centery),(px,r.centery+size),(px-size,r.centery)]
+            if f>0:
+                pygame.draw.polygon(screen,(92,221,249) if f>=1 else (50,111,141),pts)
+            pygame.draw.polygon(screen,(111,199,226) if f>0 else (62,77,97),pts,1)
+            px+=spacing
 
-        pygame.draw.line(screen, (50, 50, 75), (x, 6), (x, TOP_BAR_H - 6))
-        x += 10
-
-        # ── SP (스태미나) 바 — 공격 자원, 낮으면 붉게 펄스 ──
-        st = getattr(player, 'stamina', 100.0)
-        st_max = getattr(player, 'stamina_max', 100)
-        sp_ratio = max(0.0, min(1.0, st / st_max))
-        low = sp_ratio < 0.25
-        if low:
-            pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() * 0.012)
-            sp_label_col = (255, int(120 + 80 * pulse), 60)
+        # Persistent status area formerly overpainted by the right panel.
+        # 2x2 grid can show all three debuffs and the test badge simultaneously.
+        badges=[]
+        for attr,key,col in [('cursed_ms','debuff_curse',(226,151,250)),
+                             ('slowed_ms','debuff_slow',(129,194,255)),
+                             ('feared_ms','debuff_fear',(255,223,122))]:
+            ms=getattr(player,attr,0)
+            if ms>0: badges.append((f"{t(key)} {math.ceil(ms/1000)}s",col))
+        if is_test_mode: badges.append(("TEST MODE",(255,167,90)))
+        pygame.draw.rect(screen,(18,24,36),(GAME_W+1,0,RIGHT_PANEL_W-1,TOP_BAR_H-2))
+        pygame.draw.line(screen,(64,75,98),(GAME_W,0),(GAME_W,TOP_BAR_H-1))
+        if not badges:
+            # No new gameplay meaning: use the existing equipped class identity.
+            cls=getattr(player,'char_class','warrior')
+            name=self._fit_text(self.font_md,t('class_'+cls),RIGHT_PANEL_W-16,(196,208,225))
+            screen.blit(name,(GAME_W+(RIGHT_PANEL_W-name.get_width())//2,16-name.get_height()//2))
+        elif len(badges)==1:
+            text,col=badges[0]; br=pygame.Rect(GAME_W+6,5,RIGHT_PANEL_W-12,22)
+            pygame.draw.rect(screen,(39,35,52),br)
+            pygame.draw.rect(screen,col,br,1)
+            tx=self._fit_text(self.font_sm,text,br.w-8,col)
+            screen.blit(tx,(br.centerx-tx.get_width()//2,br.centery-tx.get_height()//2))
         else:
-            sp_label_col = (170, 220, 80)
-        sp_label = self.font_sm.render("SP", True, sp_label_col)
-        screen.blit(sp_label, (x, cy - sp_label.get_height() // 2))
-        x += sp_label.get_width() + 6
-
-        sp_bw = 90; sp_bh = 10
-        sp_by = cy - sp_bh // 2
-        pygame.draw.rect(screen, (35, 45, 18), (x, sp_by, sp_bw, sp_bh))
-        if sp_ratio > 0:
-            if low:
-                bar_col = (230, 90, 50)
-            else:
-                bar_col = (int(120 + 90 * (1 - sp_ratio)), 210, 60)
-            pygame.draw.rect(screen, bar_col,
-                             (x, sp_by, max(1, int(sp_bw * sp_ratio)), sp_bh))
-        pygame.draw.rect(screen, (70, 90, 40), (x, sp_by, sp_bw, sp_bh), 1)
-        x += sp_bw + 14
-
-        pygame.draw.line(screen, (50, 50, 75), (x, 6), (x, TOP_BAR_H - 6))
-        x += 10
-
-        # ── XP 바 ──
-        xp_label = self.font_sm.render("XP", True, XP_COLOR)
-        screen.blit(xp_label, (x, cy - xp_label.get_height() // 2))
-        x += xp_label.get_width() + 6
-
-        xp_bw = 110; xp_bh = 8
-        xp_by = cy - xp_bh // 2
-        pygame.draw.rect(screen, XP_BG, (x, xp_by, xp_bw, xp_bh))
-        if player.xp_next > 0:
-            xp_fill = max(0, int(xp_bw * player.xp / player.xp_next))
-            if xp_fill:
-                pygame.draw.rect(screen, XP_COLOR, (x, xp_by, xp_fill, xp_bh))
-        pygame.draw.rect(screen, (40, 60, 100), (x, xp_by, xp_bw, xp_bh), 1)
-        xp_txt = self.font_sm.render(f"{player.xp}/{player.xp_next}", True, (100, 160, 220))
-        screen.blit(xp_txt, (x + xp_bw + 5, cy - xp_txt.get_height() // 2))
-        x += xp_bw + xp_txt.get_width() + 16
-
-        pygame.draw.line(screen, (50, 50, 75), (x, 6), (x, TOP_BAR_H - 6))
-        x += 10
-
-        # ── 골드 (표시값 롤업 — 실제 player.gold는 항상 정확, 연출만 지연) ──
-        shown = getattr(self, '_gold_shown', None)
-        if shown is None or abs(shown - player.gold) > 500:
-            shown = float(player.gold)          # 첫 렌더/큰 점프는 즉시 동기화
-        shown += (player.gold - shown) * 0.12
-        if abs(shown - player.gold) < 0.6:
-            shown = float(player.gold)
-        self._gold_shown = shown
-        rolling = int(shown) != player.gold
-        g_col = (255, 235, 130) if rolling else GOLD_COLOR   # 롤업 중 반짝
-        gold_label = self.font_sm.render("G", True, g_col)
-        screen.blit(gold_label, (x, cy - gold_label.get_height() // 2))
-        x += gold_label.get_width() + 5
-        gold_val = self.font_md.render(str(int(shown)), True, g_col)
-        screen.blit(gold_val, (x, cy - gold_val.get_height() // 2))
-        x += gold_val.get_width() + 16
-
-        # ── 드라이브 게이지 (캔슬 자원 3칸 — ◆) ──
-        drive = getattr(player, 'drive', 0.0)
-        drive_max = getattr(player, 'drive_max', 3)
-        pygame.draw.line(screen, (50, 50, 75), (x, 6), (x, TOP_BAR_H - 6))
-        x += 10
-        for i in range(drive_max):
-            fill = max(0.0, min(1.0, drive - i))
-            pts = [(x + 5, cy - 6), (x + 10, cy), (x + 5, cy + 6), (x, cy)]
-            if fill >= 1.0:
-                pygame.draw.polygon(screen, (90, 220, 255), pts)      # 가득
-            elif fill > 0:
-                pygame.draw.polygon(screen, (40, 95, 120), pts)       # 회복 중
-                pygame.draw.polygon(screen, (90, 220, 255), pts, 1)
-            else:
-                pygame.draw.polygon(screen, (45, 55, 80), pts, 1)     # 빈 칸
-            x += 14
-        x += 8
-
-        # ── 상태이상 배지 ──
-        _debuffs = [
-            ('cursed_ms',  t('debuff_curse'), (220, 100, 255), (45,  10,  60), (160,  50, 220)),
-            ('slowed_ms',  t('debuff_slow'),  ( 90, 170, 255), (10,  20,  55), ( 60, 120, 220)),
-            ('feared_ms',  t('debuff_fear'),  (255, 215,  60), (50,  40,   5), (200, 160,  20)),
-        ]
-        ch = TOP_BAR_H - 8; cy2 = 4
-        for attr, label, txt_col, bg_col, border_col in _debuffs:
-            ms = getattr(player, attr, 0)
-            if ms > 0:
-                sec_left = math.ceil(ms / 1000)
-                badge_s = self.font_sm.render(f"{label} {sec_left}s", True, txt_col)
-                cw = badge_s.get_width() + 10
-                pygame.draw.rect(screen, bg_col, (x, cy2, cw, ch))
-                pygame.draw.rect(screen, border_col, (x, cy2, cw, ch), 1)
-                screen.blit(badge_s, (x + 5, cy2 + ch // 2 - badge_s.get_height() // 2))
-                x += cw + 6
-
-        # ── TEST 모드 배지 ──
-        if is_test_mode:
-            badge = self.font_md.render("TEST MODE", True, (20, 20, 20))
-            bw = badge.get_width() + 14
-            bh = TOP_BAR_H - 8
-            bx = WINDOW_WIDTH - bw - 14
-            by = 4
-            pygame.draw.rect(screen, (255, 80, 0), (bx, by, bw, bh))
-            pygame.draw.rect(screen, (255, 160, 60), (bx, by, bw, bh), 1)
-            screen.blit(badge, (bx + 7, by + bh // 2 - badge.get_height() // 2))
+            bw=(RIGHT_PANEL_W-14)//2
+            for i,(text,col) in enumerate(badges):
+                br=pygame.Rect(GAME_W+5+(i%2)*(bw+4),2+(i//2)*14,bw,13)
+                pygame.draw.rect(screen,(39,35,52),br)
+                pygame.draw.line(screen,col,(br.x,br.y),(br.x,br.bottom-1),2)
+                tx=number(text,self.font_sm,bw-8,col)
+                screen.blit(tx,(br.centerx-tx.get_width()//2,br.centery-tx.get_height()//2))
 
     def _right_panel(self, screen, player, dungeon, skill_mgr,
                      unlocked_combos=None, skill_books=None,
@@ -1297,18 +1295,20 @@ class HUD:
         pw = RIGHT_PANEL_W
         bw = pw - 16
 
-        pygame.draw.rect(screen, (10, 10, 20), (rx, 0, pw, WINDOW_HEIGHT))
-        pygame.draw.line(screen, (50, 50, 80), (rx, 0), (rx, WINDOW_HEIGHT))
-        pygame.draw.line(screen, (25, 25, 45), (rx+1, 0), (rx+1, WINDOW_HEIGHT))
+        pygame.draw.rect(screen, (15, 20, 32), (rx, TOP_BAR_H, pw, WINDOW_HEIGHT-TOP_BAR_H))
+        pygame.draw.line(screen, (61, 73, 95), (rx, TOP_BAR_H), (rx, WINDOW_HEIGHT))
+        pygame.draw.line(screen, (26, 33, 49), (rx+1, TOP_BAR_H), (rx+1, WINDOW_HEIGHT))
 
         y = TOP_BAR_H + 2
 
         # ── 섹션 헤더 유틸 ──────────────────────────────────────────
         def sec_header(key, col):
             nonlocal y
-            pygame.draw.rect(screen, (22, 22, 42), (rx, y, pw, 16))
-            pygame.draw.line(screen, (55, 55, 85), (rx, y+16), (rx+pw, y+16))
-            screen.blit(self.font_sm.render(t(key), True, col), (rx+8, y+1))
+            pygame.draw.rect(screen, (32, 41, 58), (rx+3, y, pw-6, 16))
+            pygame.draw.rect(screen, col, (rx+3,y,2,16))
+            pygame.draw.line(screen, (53, 65, 87), (rx+5, y+16), (rx+pw-3, y+16))
+            head_col=tuple(max(168,c) for c in col)
+            screen.blit(self.font_sm.render(t(key), True, head_col), (rx+9, y+1))
             y += 18
 
         # ── 스탯 ────────────────────────────────────────────────────
@@ -1336,7 +1336,7 @@ class HUD:
                           f"{_tok.get('atk',0)}/{_tok.get('haste',0)}/{_tok.get('guard',0)}",
                           (235, 200, 90)))
         for label, val, col in stats:
-            lbl_s = self.font_sm.render(label, True, (100, 100, 130))
+            lbl_s = self.font_sm.render(label, True, (165, 180, 199))
             val_s = self.font_sm.render(val, True, col)
             screen.blit(lbl_s, (rx+8, y))
             screen.blit(val_s, (rx + pw - val_s.get_width() - 8, y))
@@ -1353,7 +1353,7 @@ class HUD:
         for slot, item in player.equipment.items():
             if item is None and getattr(self,'compact_early',False):
                 continue
-            lbl_s = self.font_sm.render(_SLOT_LABELS.get(slot, slot), True, (100, 100, 130))
+            lbl_s = self.font_sm.render(_SLOT_LABELS.get(slot, slot), True, (154, 169, 188))
             if item:
                 pygame.draw.rect(screen, (20, 22, 38), (rx+6, y-1, pw-12, 15))
                 nm = item.name if len(item.name) <= 8 else item.name[:7] + '…'
@@ -1361,7 +1361,7 @@ class HUD:
                 val_s = self.font_sm.render(nm, True,
                                             (255, 80, 60) if broken else item.color)
             else:
-                val_s = self.font_sm.render('--', True, (40, 40, 60))
+                val_s = self.font_sm.render('--', True, (102, 112, 131))
             screen.blit(lbl_s, (rx+8, y))
             screen.blit(val_s, (rx + pw - val_s.get_width() - 8, y))
             y += 14
@@ -1382,9 +1382,9 @@ class HUD:
 
         # ── 빠른 물약 (슬롯 1-5) — 소모품만, 개수 누적 표시 ─────────────
         sec_header('sec_inv', LIGHT_GRAY)
-        cons = [it for it in player.inventory if it.item_type == 'consumable']
+        cons = player.quick_slots()
         for i in range(5):
-            if i < len(cons):
+            if cons[i] is not None:
                 item = cons[i]
                 short_keys={'health_potion','large_health_potion','return_scroll'}
                 nm = t('quick_'+item.key) if item.key in short_keys else item.name
@@ -1395,12 +1395,36 @@ class HUD:
                 if cnt:
                     screen.blit(count_s,(rx+pw-9-count_s.get_width(),y))
             else:
-                txt = self.font_sm.render(f"[{i+1}] ---", True, (40, 40, 60))
+                empty_label = f"[{i+1}] {t('quick_health_potion')} x0" if i == 0 else f"[{i+1}] ---"
+                txt = self._fit_text(self.font_sm, empty_label, pw-20, (127, 139, 161))
             screen.blit(txt, (rx+8, y)); y += 14
         y += 2
 
         # ── 단일 스킬 (W/A/S/D) ─────────────────────────────────────
         sec_header('sec_skills_shift' if getattr(self,'wasd_move',False) else 'sec_skills', LIGHT_GRAY)
+        link_hits = getattr(self, 'skill_link_hits', None)
+        link_ms = getattr(self, 'skill_link_ms', 0)
+        linked_slots = getattr(self, 'skill_link_slots', set())
+        # Fits in the existing header (no layout shift or extra dynamic row).
+        # A ready discount is shown as -20% and on each eligible real-cost label.
+        if link_hits is not None:
+            link_ready = link_hits == 3 and link_ms > 0
+            mint = (113, 239, 207)
+            x_end = rx + pw - 7
+            header_y = y - 15
+            if link_ready:
+                badge = self.font_sm.render('-20%', True, mint)
+                screen.blit(badge, (x_end-badge.get_width(), header_y))
+                x_end -= badge.get_width()+6
+            for i in range(3):
+                px = x_end-24+i*8
+                pygame.draw.rect(screen, (42, 51, 65), (px, header_y+2, 6, 7))
+                if link_ms > 0 and i < link_hits:
+                    pygame.draw.rect(screen, mint if link_ready else (108, 157, 170),
+                                     (px, header_y+2, 6, 7))
+            if link_hits and link_ms > 0:
+                pygame.draw.rect(screen, mint if link_ready else (108,157,170),
+                                 (x_end-24, header_y+11, max(1,int(22*min(1,link_ms/4000))), 1))
         sl = skill_levels or {}
         _eq = equipped_skills or DEFAULT_EQUIPPED
         for slot in ('W', 'A', 'S', 'D'):
@@ -1414,25 +1438,42 @@ class HUD:
                 sdef = next((s for s in SKILL_DEFS if s['key'] == slot), None)
             if sdef is None:
                 continue
-            ready = skill_mgr.ready(slot) if skill_mgr else True
-            frac  = skill_mgr.cooldown_frac(slot) if skill_mgr else 0.0
-            rem   = skill_mgr.remaining_sec(slot) if skill_mgr else 0.0
-            nc    = sdef['color'] if ready else (60, 60, 80)
-            lvl    = sl.get(skill_id, 1)
-            is_max = lvl >= SKILL_MAX_LEVEL
-            lv_str = " MAX" if is_max else (f" Lv.{lvl}" if lvl > 1 else "")
-            label  = f"[{slot}] {sdef['name']}{lv_str}"
-
-            if ready:
-                pygame.draw.rect(screen, (20, 28, 50), (rx+6, y-1, pw-12, 24))
-            name_s = self.font_sm.render(label, True, nc)
-            screen.blit(name_s, (rx+8, y))
-            if not ready:
-                rem_s = self.font_sm.render(f"{rem:.1f}s", True, (90, 90, 110))
-                screen.blit(rem_s, (rx + pw - rem_s.get_width() - 8, y))
+            import math
+            status = getattr(self, 'single_skill_status', {}).get(slot, {})
+            state = status.get('state', 'locked' if player.level < sdef['level_req'] else 'ready')
+            ready = state == 'ready'
+            frac = skill_mgr.cooldown_frac(slot) if state == 'cooldown' and skill_mgr else 0.0
+            nc = (218,231,243) if ready else (151,164,185)
+            lvl = sl.get(skill_id, 1)
+            lv_str = " MAX" if lvl >= SKILL_MAX_LEVEL else (f" Lv.{lvl}" if lvl > 1 else "")
+            label = f"{sdef['name']}{lv_str}"
+            if state == 'locked':
+                detail = f"Lv.{sdef['level_req']}"
+                fill = 0
+            elif state == 'cooldown':
+                detail = f"{skill_mgr.remaining_sec(slot):.1f}s"
+                fill = int(bw * (1-frac))
+            else:
+                cost = status.get('cost', 0)
+                detail = f"SP {math.ceil(cost)}" + ("*" if slot in linked_slots else "")
+                fill = bw if ready else int(bw * min(1.0, player.stamina / max(1.0, cost)))
+            accent=sdef['color'] if ready else (230,174,95) if state=='sp' else (101,116,137)
+            pygame.draw.rect(screen, (32,43,62) if ready else (24,31,45), (rx+5,y-1,pw-10,20))
+            pygame.draw.rect(screen,accent,(rx+5,y-1,2,20))
+            kr=pygame.Rect(rx+9,y-1,17,13)
+            pygame.draw.rect(screen,(49,62,80) if ready else (37,45,60),kr)
+            pygame.draw.rect(screen,accent,kr,1)
+            ks=self.font_sm.render(slot,True,accent)
+            screen.blit(ks,(kr.centerx-ks.get_width()//2,kr.y))
+            detail_col = ((245,194,113) if state == 'sp' else
+                          (113,239,207) if slot in linked_slots and state == 'ready' else (187,200,218) if ready else (149,161,180))
+            detail_s = self.font_sm.render(detail, True, detail_col)
+            name_s = self._fit_text(self.font_sm, label, pw-46-detail_s.get_width(), nc)
+            screen.blit(name_s, (rx+31, y))
+            screen.blit(detail_s, (rx+pw-detail_s.get_width()-8, y))
             y += 13
-            _bar(screen, rx+8, y, bw, 5, int(bw*(1-frac)), bw,
-                 sdef['color'] if ready else (40, 40, 65), (18, 18, 35))
+            _bar(screen, rx+9, y, bw-2, 4, fill, bw,
+                 accent if ready or state=='sp' else (82, 97, 117), (20, 25, 39))
             y += 6
             y += 2
         y += 3
@@ -1463,16 +1504,16 @@ class HUD:
                 screen.blit(ks, (rx+8, y))
                 screen.blit(ns, (rx+8 + ks.get_width() + 4, y))
                 if not ready:
-                    rs = self.font_sm.render(f"{rem:.1f}s", True, (80, 80, 105))
+                    rs = self.font_sm.render(f"{rem:.1f}s", True, (127, 139, 161))
                     screen.blit(rs, (rx + pw - rs.get_width() - 8, y))
             elif has_book:
-                col = (70, 70, 90)
+                col = (120, 134, 155)
                 ks  = self.font_sm.render(key_lbl, True, col)
                 ns  = self.font_sm.render(f"{cdef['name']} Lv.{cdef['level_req']}", True, col)
                 screen.blit(ks, (rx+8, y))
                 screen.blit(ns, (rx+8 + ks.get_width() + 4, y))
             else:
-                col = (45, 45, 65)
+                col = (103, 116, 136)
                 ks  = self.font_sm.render(key_lbl, True, col)
                 ns  = self.font_sm.render(f"??? Lv.{cdef['level_req']}", True, col)
                 screen.blit(ks, (rx+8, y))
@@ -1495,7 +1536,7 @@ class HUD:
             ready_ult    = skill_mgr.ready(uid) if (skill_mgr and unlocked_ult) else False
             rem_ult      = skill_mgr.remaining_sec(uid) if (skill_mgr and unlocked_ult) else 0.0
             frac_ult     = skill_mgr.cooldown_frac(uid) if (skill_mgr and unlocked_ult) else 0.0
-            col = udef['color'] if (unlocked_ult and ready_ult) else (70, 60, 60)
+            col = udef['color'] if (unlocked_ult and ready_ult) else (125, 115, 118)
             if unlocked_ult:
                 pygame.draw.rect(screen, (30, 14, 14), (rx+6, y-1, pw-12, 24))
             ks = self.font_sm.render(f"[{udef['keys']}]", True, col)
@@ -1506,7 +1547,7 @@ class HUD:
                 rs = self.font_sm.render(f"{rem_ult:.0f}s", True, (120, 80, 80))
                 screen.blit(rs, (rx + pw - rs.get_width() - 8, y))
             elif not unlocked_ult:
-                ls = self.font_sm.render(f"Lv.{udef['level_req']}", True, (55, 45, 45))
+                ls = self.font_sm.render(f"Lv.{udef['level_req']}", True, (128, 113, 116))
                 screen.blit(ls, (rx + pw - ls.get_width() - 8, y))
             y += 13
             if unlocked_ult:
@@ -1661,19 +1702,27 @@ class HUD:
 
     def _bottom_bar(self, screen, messages):
         by = GAME_Y + GAME_H
-        pygame.draw.rect(screen, UI_BG, (0, by, GAME_W, BOTTOM_BAR_H))
-        pygame.draw.line(screen, UI_BORDER, (0, by), (GAME_W, by))
-
-        line_h = self.font_sm.get_linesize() + 2
-        max_lines = (BOTTOM_BAR_H - 10) // line_h
-        recent = messages[-max_lines:]
-        total  = len(recent)
-
-        for i, (text, kind) in enumerate(recent):
-            base = _MSG_COLORS.get(kind, MSG_INFO)
-            col = base if i == total-1 else tuple(int(c*(0.35+0.55*(i+1)/max(total-1,1))) for c in base)
-            clean = _renderable(self.font_sm, text)      # 이모지(≡ 두부) 제거
-            screen.blit(self.font_sm.render(clean, True, col), (8, by+6+i*line_h))
+        pygame.draw.rect(screen, (14,19,30), (0,by,GAME_W,BOTTOM_BAR_H))
+        pygame.draw.line(screen,(66,78,99),(0,by),(GAME_W,by))
+        line_h=self.font_sm.get_linesize()+2
+        max_lines=(BOTTOM_BAR_H-10)//line_h
+        recent=messages[-max_lines:];total=len(recent)
+        palette={'info':(200,211,225),'warn':(247,194,111),
+                 'good':(143,226,167),'bad':(246,135,132)}
+        prev_clip=screen.get_clip()
+        screen.set_clip(prev_clip.clip(pygame.Rect(0,by,GAME_W,BOTTOM_BAR_H)))
+        for i,(text,kind) in enumerate(recent):
+            base=palette.get(kind,palette['info'])
+            newest=i==total-1
+            y=by+5+i*line_h
+            if newest or i%2==0:
+                pygame.draw.rect(screen,(30,40,55) if newest else (19,26,39),
+                                 (4,y,GAME_W-8,line_h))
+            col=base if newest else tuple(int(c*(0.79+0.15*i/max(total-1,1))) for c in base)
+            pygame.draw.rect(screen,base if newest else col,(7,y+2,2,max(2,line_h-4)))
+            clean=_renderable(self.font_sm,text)
+            screen.blit(self.font_sm.render(clean,True,col),(15,y+1))
+        screen.set_clip(prev_clip)
 
     def _label(self, screen, text, x, y, color):
         screen.blit(self.font_sm.render(text, True, color), (x, y))
@@ -1730,11 +1779,11 @@ class HUD:
         cat_counts = cat_counts or {}
 
         cols, rows = 5, 4
-        cell = 140
+        cell = 132
         pad  = 6
         grid_dy = 76
         pw   = cols * cell + pad * 2
-        ph   = grid_dy + rows * cell + pad * 2 + 60
+        ph   = grid_dy + rows * cell + pad * 2 + 92
         bx   = W // 2 - pw // 2
         by   = H // 2 - ph // 2
 
@@ -1821,15 +1870,28 @@ class HUD:
                                       cb.get_width() + 3, cb.get_height() + 1)
                     pygame.draw.rect(screen, (12, 14, 24), cbg, border_radius=2)
                     screen.blit(cb, (cbg.x + 1, cbg.y))
-                # 이름 (2줄로 줄임)
+                # Wrap by measured pixel width; preserve full name in the footer.
                 name = item.name
-                if len(name) > 5:
-                    lines = [name[:5], name[5:10]]
-                else:
-                    lines = [name]
+                lines = []
+                rest = name
+                for li in range(2):
+                    best = 0
+                    for n in range(1,len(rest)+1):
+                        suffix = '…' if li == 1 and n < len(rest) else ''
+                        if self.font_sm.size(rest[:n]+suffix)[0] > cell-14:
+                            break
+                        best = n
+                    if best == 0: break
+                    if li == 0 and best < len(rest) and ' ' in rest[:best]:
+                        best = rest[:best].rfind(' ')
+                    line = rest[:best].strip()
+                    rest = rest[best:].strip()
+                    if li == 1 and rest: line += '…'
+                    lines.append(line)
+                    if not rest: break
                 for li, ln in enumerate(lines):
                     ln_s = self.font_sm.render(ln, True, WHITE if is_sel else LIGHT_GRAY)
-                    screen.blit(ln_s, (sx + (cell - 2 - ln_s.get_width()) // 2, ico_y + ico_size + 4 + li * 14))
+                    screen.blit(ln_s, (sx + (cell - 2 - ln_s.get_width()) // 2, ico_y + ico_size + 4 + li * 15))
                 # 장착 중 표시
                 for eitem in player.equipment.values():
                     if eitem is item:
@@ -1929,8 +1991,12 @@ class HUD:
             screen.blit(ghost_surf, (drag_pos[0] - 18, drag_pos[1] - 18))
 
         # 힌트
-        hint_s = self.font_sm.render(t('inv_hint') + "  " + t('inv_del_hint'), True, (65, 65, 95))
-        screen.blit(hint_s, (bx + 10, by + ph - 20))
+        # Use a separate footer row; measured wrapping prevents trash-button overlap.
+        hint_text = t('inv_hint') + "  " + t('inv_del_hint')
+        hint_lines = self._wrap_text(hint_text, self.font_sm, pw - 158)
+        for hi, line in enumerate(hint_lines[:2]):
+            hint_s = self.font_sm.render(line, True, (145, 154, 177))
+            screen.blit(hint_s, (bx + 10, by + ph - 31 + hi * 14))
 
     # ------------------------------------------------------------------ #
     # ------------------------------------------------------------------ #

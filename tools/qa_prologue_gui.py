@@ -78,6 +78,8 @@ def handle(g,dt):
         driver['step']='create'
     elif st=='create' and g.state=='char_create':
         post(pygame.K_RETURN); driver['step']='prelude'
+    elif g.state=='playing' and g._prologue and g._prologue.warmup:
+        post(pygame.K_RETURN)
     elif g.state=='playing' and g._prologue:
         if driver['wave']!=g._prologue.wave:
             driver['wave']=g._prologue.wave

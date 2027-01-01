@@ -6,11 +6,13 @@ Use with DD_PREVIEW_OFFLINE=1; default actual macOS cocoa display.
 """
 import os, pathlib, sys, random, time, collections, tempfile, json
 root=pathlib.Path(__file__).resolve().parents[1];sys.path.insert(0,str(root))
-runid=time.strftime('%Y%m%d-%H%M%S')
+runid=time.strftime('%Y%m%d-%H%M%S')+'-seed'+str(int(os.environ.get('DD_QA_SEED','1043')))
 out=root/'qa'/'ten-minute'/runid;out.mkdir(parents=True,exist_ok=True)
 os.environ['DD_PREVIEW_DATA_DIR']=tempfile.mkdtemp(prefix='dd-chapter-long-')
 os.environ['DD_PREVIEW_OFFLINE']='1';os.environ['DD_NO_BGM']='1'
 os.environ['DD_PREVIEW_TITLE']='Dungeon Door — isolated QA'
+if os.getenv('DD_QA_FIXED_STEP')=='1':
+ os.environ.update(SDL_VIDEODRIVER='dummy',SDL_AUDIODRIVER='dummy')
 import pygame
 from core.game import Game
 from core import prologue
@@ -30,6 +32,62 @@ st={'stage':'menu','start':time.monotonic(),'last_input':0,'pressed':False,'mark
     'last_activity':0,'last_visit_time':0,'last_explored':0, 'last_potion':0, 'last_boost':0,
     'timed_out':False,'skill_input_at':0,'last_blessing':0,'last_route':0,'state_enter':0,'last_hint':0}
 base_handle=Game._handle_events;base_render=Game._render
+# Opt-in fixed-step engine timing keeps headless exploratory runs fast and
+# reproducible. No acceleration of in-game cooldowns relative to input decisions.
+# This is virtual input, not human screen playback. Render menu, state/hint changes,
+# and regular 4Hz samples (the actual renderer, not an invented HUD).
+if os.getenv('DD_QA_FIXED_STEP')=='1':
+ import types
+ simulated_ms=0
+ real_init=Game.__init__
+ real_render=base_render
+ class FixedClock:
+  def tick(self,*_):
+   global simulated_ms
+   simulated_ms+=16
+   return 16
+ def fixed_init(g,*a,**kw):
+  real_init(g,*a,**kw)
+  g.clock=FixedClock()
+  pygame.time.get_ticks=lambda:simulated_ms
+ def sampled_render(g):
+  sig=(g.state,g.floor,g._is_fading,g._echo_hint_ms>0)
+  if simulated_ms>=st.get('next_render',0) or sig!=st.get('render_sig'):
+   real_render(g)
+   st['next_render']=simulated_ms+250
+   st['render_sig']=sig
+ Game.__init__=fixed_init
+ base_render=sampled_render
+ time=types.SimpleNamespace(monotonic=lambda:simulated_ms/1000)
+ st['start']=0
+
+# Optional combat resource telemetry; no combat timing or stats are modified.
+if os.environ.get('DD_QA_SP_TRACE')=='1':
+ st['sp_trace']=collections.Counter()
+ def trace_method(name):
+  original=getattr(Game,name)
+  def traced(g,*args,**kw):
+   in_main=(g.player is not None and g._prologue is None and g.state=='playing')
+   if not in_main:return original(g,*args,**kw)
+   before=g.player.stamina; hp_before=g.player.hp
+   result=original(g,*args,**kw)
+   after=g.player.stamina
+   if name=='_recover_basic_sp':
+    if args and args[0]:st['sp_trace']['basic_hit_count']+=1
+    if result>0:
+     st['sp_trace']['basic_refill_count']+=1
+     st['sp_trace']['basic_sp_gained']+=round(result,2)
+    if args and args[0] and args[1:] == (True,):st['sp_trace']['finisher_hits']+=1
+    if args and args[0] and kw.get('finisher'):st['sp_trace']['finisher_hits']+=1
+   elif result:
+    st['sp_trace'][name+'_count']+=1
+    st['sp_trace'][name+'_net_sp_spent']+=round(before-after,2)
+    if before>after:mark(g,'sp_exchange',action=name,before=round(before,2),
+                         after=round(after,2),hp_before=hp_before)
+   return result
+  setattr(Game,name,traced)
+ for fn in ('_recover_basic_sp','_use_skill','_cmd_backstep','_cmd_lunge'):
+  trace_method(fn)
 def elapsed():return round(time.monotonic()-st['start'],2)
 def mark(g,event,**extra):
  p=g.player
@@ -89,11 +147,51 @@ def visible_enemies(g):
  return [e for e in d.enemies if e.is_alive() and not e.is_prop and not e.flee and d.tiles[e.y][e.x].visible]
 def act_fight(g,enemy,near):
  p=g.player;pos=(p.x,p.y);tar=(enemy.x,enemy.y);distance=dist(pos,tar)
+ # Optional first guardian real-player input policy: react only to the
+ # currently visible danger tiles, not hidden positions or future attacks.
+ if os.environ.get('DD_QA_GUARDIAN_DODGE')=='1':
+  boss=next((e for e in visible_enemies(g) if e.is_boss and e._pending_skill),None)
+  if boss:
+   danger=set(boss.telegraph_tiles(g.dungeon))
+   if pos in danger:
+    tree=path_tree(g,allow_hazard=False)
+    safe=[(n,xy,key) for xy,(key,n) in tree.items() if key is not None
+          and xy not in danger and g.dungeon.tiles[xy[1]][xy[0]].visible
+          and not g.dungeon.get_enemy_at(*xy)]
+    if safe:
+     n,xy,key=min(safe)
+     mark(g,'boss_dodge_input',pattern=boss._pending_skill['skill'],target=xy,steps=n)
+     return {key}
  # Real cooldowns and SP. Use A for AoE, D for nearby facing or first bump.
+ # Once, use a real backstep input against a nearer threat when facing it.
+ if (os.environ.get('DD_QA_SP_TRACE')=='1' and not st.get('backstep_tried')
+     and distance==1 and p.stamina>=20 and g._atk_cd_timer<=0):
+  face=g._DIRS.get(g._facing)
+  if face==(enemy.x-p.x,enemy.y-p.y):
+   bx,by=p.x-face[0],p.y-face[1]
+   if g.dungeon.is_walkable(bx,by) and not g.dungeon.get_enemy_at(bx,by):
+    for x,y,k in DIRECTIONS:
+     if (x,y)==(-face[0],-face[1]):
+      st['backstep_tried']=True
+      return {k,pygame.K_SPACE}
+ # Use the real SPACE chain to recharge when resources run low; also try
+ # at least three basic inputs early, rather than using only skills.
+ if os.environ.get('DD_QA_SP_TRACE')=='1' and distance==1:
+  face=g._DIRS.get(g._facing)
+  if face==(enemy.x-p.x,enemy.y-p.y) and (p.stamina<45 or g._chain_step>0
+                                          or st.get('combo_inputs',0)<3):
+   if g._atk_cd_timer<=0:
+    st['combo_inputs']=st.get('combo_inputs',0)+1
+    return {pygame.K_SPACE}
+   return set()
  if distance<=2 and len(near)>=2 and skill_available(g,'A',26):
   return {pygame.K_a}
  if distance==1 and skill_available(g,'D',28) and g._DIRS.get(g._facing)==(enemy.x-p.x,enemy.y-p.y):
   return {pygame.K_d}
+ # Adjacent bumps are real player inputs even on temporarily blocked tile.
+ if distance==1:
+  for dx,dy,key in DIRECTIONS:
+   if (dx,dy)==(enemy.x-p.x,enemy.y-p.y):return {key}
  k=path_to(g,tar,allow_hazard=True)
  if k:return {k}
  return set()
@@ -102,14 +200,21 @@ def campaign(g,now):
  if p.hp<=p.max_hp*0.48 and now-st['last_potion']>0.65:
   cons=g._consumables()
   for i,item in enumerate(cons[:5]):
-   if item.effect=='heal':
+   if item is not None and item.effect=='heal':
     st['last_potion']=now;mark(g,'potion',key=item.key);return {pygame.K_1+i}
  if p.hp<=p.max_hp*0.60 and skill_available(g,'S',24) and now-st['last_boost']>1.5:
   st['last_boost']=now;return {pygame.K_s}
  visible=visible_enemies(g)
  near=[e for e in visible if dist(pos,(e.x,e.y))<=3]
  if near:
-  e=min(near,key=lambda e:dist(pos,(e.x,e.y)));return act_fight(g,e,near)
+  for e in sorted(near,key=lambda e:dist(pos,(e.x,e.y))):
+   action=act_fight(g,e,near)
+   if action:return action
+   # Empty action at melee distance can be intentional cooldown waiting.
+   if dist(pos,(e.x,e.y))==1:return set()
+  # An enemy visible through an impassable/door tile is not reachable by
+  # the current path tree. Resume ordinary exploration instead of idling.
+
  # A new player may ask the on-screen H guide after wandering for 16s.
  # Only consume the visible next-step cue; no hidden target coordinates used.
  if (getattr(g,'_echo_hint_ms',0)>0 and getattr(g,'_echo_hint_path',())):
@@ -168,9 +273,13 @@ def campaign(g,now):
   if d.in_bounds(x,y) and not d.tiles[y][x].explored:return {k}
  return set()
 def handle(g,dt):
- now=time.monotonic();keys=set();stage=st['stage']
- if now-st['start']>=600:
-  st['why']='600-second wall-clock target';st['timed_out']=True
+ now=time.monotonic();keys=set();stage=st['stage'];old_hint=st['last_hint']
+ if (os.environ.get('DD_QA_ROLE_TRACE')=='1' and st.get('boss_defeated_at') and g.floor==5
+       and now-st['boss_defeated_at']>90):
+  st['why']='B5 exit not reached after 90s of normal input';mark(g,'stop',reason=st['why'])
+  snap(g,'b5-exit-stalled');pygame.event.post(pygame.event.Event(pygame.QUIT))
+ elif now-st['start']>=600:
+  st['why']='600-second '+('virtual clock' if os.getenv('DD_QA_FIXED_STEP')=='1' else 'wall-clock')+' target';st['timed_out']=True
   mark(g,'stop',reason=st['why']);pygame.event.post(pygame.event.Event(pygame.QUIT))
  elif stage=='menu' and g.state=='menu' and g._menu_buttons:
   r=next(r for r,a in g._menu_buttons if a=='slot:1');click(r);st['stage']='create'
@@ -178,6 +287,7 @@ def handle(g,dt):
  elif g.state=='prologue_loss' and g._prologue.loss_ms>=1800:
   mark(g,'memory_loss',memory_kills=g._prologue.kills,memory_seconds=round(g._prologue.elapsed/1000,2))
   post(pygame.K_RETURN);st['stage']='campaign'
+ elif g._prologue and g._prologue.warmup and g.state=='playing':post(pygame.K_RETURN)
  elif g.state=='memory_reward' and not g._is_fading:
   if not st.get('reward_observed'):
    st['reward_observed']=now;mark(g,'memory_reward_screen',ranks=g._memory_reward)
@@ -213,6 +323,30 @@ def handle(g,dt):
  real=pygame.key.get_pressed;pygame.key.get_pressed=lambda:Keys(keys)
  try:base_handle(g,dt)
  finally:pygame.key.get_pressed=real
+ if os.environ.get('DD_QA_ROLE_TRACE')=='1' and st['last_hint']!=old_hint:
+  st['echo_result_pending']=True
+def trace_visible_roles(g):
+ if os.environ.get('DD_QA_ROLE_TRACE')!='1' or g._is_fading:return
+ seen=st.setdefault('roles_seen',set()); warnings=st.setdefault('warnings_seen',set())
+ active=[]
+ for e in visible_enemies(g):
+  if not e.tactical_ai:continue
+  key=(g.floor,e.key,e.role)
+  if key not in seen:
+   seen.add(key);mark(g,'role_encounter',enemy=e.key,role=e.role,enemy_pos=[e.x,e.y])
+   snap(g,'role-'+e.role)
+  if e.phase_two and not st.get('phase_two_seen'):
+   st['phase_two_seen']=True;mark(g,'boss_phase_two',enemy=e.key,boss_hp=e.hp)
+   snap(g,'boss-phase-two')
+  if e._pending_skill or e.role_attack_warning or e.support_casting:
+   warn=(g.floor,id(e),e._pending_skill['skill'] if e._pending_skill else
+         'support' if e.support_casting else 'role_attack')
+   active.append(warn)
+   if warn not in warnings:
+    warnings.add(warn);mark(g,'role_warning',enemy=e.key,role=e.role,
+         pattern=warn[2],tiles=e.telegraph_tiles(g.dungeon))
+    snap(g,'role-warning-'+warn[2])
+ warnings.intersection_update(active)
 def render(g):
  base_render(g);st['frames']+=1
  if not g.player:return
@@ -225,6 +359,15 @@ def render(g):
   if g.state=='prologue_loss':snap(g,'memory-loss')
   return
  if st['stage']!='campaign':return
+ trace_visible_roles(g)
+ if st.pop('echo_result_pending',False):
+  # Read after base_render: draw_echo() computes its path on this frame.
+  # Diagnostic coordinates never influence the input planner.
+  path=getattr(g,'_echo_hint_path',())
+  door=g.dungeon.stairs_pos;portal=getattr(g.dungeon,'town_portal_pos',None)
+  mark(g,'echo_guidance_result',path_length=len(path),
+       portal=portal,door=door,door_explored=bool(door and g.dungeon.tiles[door[1]][door[0]].explored))
+  if not path:snap(g,f'b{g.floor}-echo-empty')
  if g.floor!=st['floor'] and not g._is_fading:
   st['floor']=g.floor;st['floor_enter']=now;st['floor_kills']=0;st['visits'].clear()
   st['prev_pos']=None;st['last_explored']=0;mark(g,'floor_enter')
@@ -246,7 +389,11 @@ def render(g):
   boss=g.dungeon.boss
   if g.dungeon.tiles[boss.y][boss.x].visible:
    if 'boss-visible' not in st['snapshots']:mark(g,'boss_visible',boss_hp=boss.hp);snap(g,'boss-visible')
-  if not boss.is_alive() and 'boss-defeated' not in st['snapshots']:mark(g,'boss_defeated');snap(g,'boss-defeated')
+  if not boss.is_alive() and 'boss-defeated' not in st['snapshots']:
+   st['boss_defeated_at']=now
+   mark(g,'boss_defeated',portal=getattr(g.dungeon,'town_portal_pos',None),
+        door=g.dungeon.stairs_pos)
+   snap(g,'boss-defeated')
  if getattr(p,'memory_reclaimed',False) and 'power-reclaimed' not in st['snapshots']:
   mark(g,'power_reclaimed');snap(g,'power-reclaimed')
  if getattr(g,'_echo_hint_ms',0)>0 and getattr(g,'_echo_hint_path',()) and f'b{g.floor}-echo-guide' not in st['snapshots']:
@@ -266,6 +413,7 @@ finally:
  report={'stop_reason':st['why'],'time':elapsed(),'last_floor':st.get('stop_floor',st['floor']),'level':st['level'],'kills':st['kills'],
          'memory_kills':st['prologue_kills'],'deaths':st['death_count'],'actions':dict(st['actions']),
          'frames':st['frames'],'events':len(st['marks']),'screenshots':sorted(st['snapshots']),
-         'completed':st['finished'],'output':str(out)}
+         'completed':st['finished'],'output':str(out),'timing':'fixed-step virtual input' if os.getenv('DD_QA_FIXED_STEP')=='1' else 'wall-clock virtual input'}
+ if 'sp_trace' in st:report['sp_trace']=dict(st['sp_trace'])
  (out/'summary.json').write_text(json.dumps(report,indent=2,ensure_ascii=False))
  print('SUMMARY',json.dumps(report,ensure_ascii=False),flush=True)

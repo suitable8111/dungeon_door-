@@ -557,6 +557,57 @@ def _populate(dungeon, rooms, floor_level, enemy_data, is_boss_floor):
                 dungeon.enemies.append(Enemy(gx, gy, gdata))
 
 
+
+def introduce_chapter_encounter(dungeon, start, floor_level, enemy_data):
+    """Solo first chapter: substitute one reachable ordinary mob, not extra mobs.
+
+    B2 teaches a fixed-tile ranged warning; B4 introduces frontal guarding.
+    Caller opts in only for ordinary solo campaign. Count and reward budget
+    remain unchanged; HP lies in the early monster range and damage cannot grow.
+    Preserve RNG state so original topology, later prop positions and loot
+    sampling are not unnecessarily changed by constructing the replacement.
+    """
+    spec = {2: ('archer_skeleton', 12), 4: ('shield_skeleton', 14)}.get(floor_level)
+    if not spec:
+        return False
+    key, min_hp = spec
+    if key not in enemy_data or any(e.key == key for e in dungeon.enemies):
+        return False
+    from collections import deque
+    from entities.enemy import Enemy
+    start = tuple(start)
+    dist = {start: 0}
+    queue = deque([start])
+    while queue:
+        x, y = queue.popleft()
+        for nx, ny in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+            if ((nx, ny) in dist or not dungeon.is_walkable(nx, ny)
+                    or dungeon.tiles[ny][nx].tile_type in (TileType.DOOR, TileType.SHOP)):
+                continue
+            dist[(nx, ny)] = dist[(x,y)] + 1
+            queue.append((nx, ny))
+    candidates = [
+        (dist[(e.x,e.y)], i, e) for i, e in enumerate(dungeon.enemies)
+        if (e.x,e.y) in dist and dist[(e.x,e.y)] >= 3
+        and not (e.is_prop or e.is_boss or e.flee or e.elite)
+        and dungeon.tiles[e.y][e.x].tile_type == TileType.FLOOR
+    ]
+    if not candidates:
+        return False
+    _, idx, old = min(candidates, key=lambda item: item[:2])
+    data = dict(enemy_data[key], key=key,
+                hp=max(min_hp, old.max_hp), attack=old.attack, defense=old.defense,
+                xp=old.xp_value, gold_drop=old.gold_drop)
+    rng = random.getstate()
+    try:
+        replacement = Enemy(old.x, old.y, data)
+    finally:
+        random.setstate(rng)
+    replacement._attack_t = max(700, replacement._attack_t)
+    dungeon.enemies[idx] = replacement
+    return True
+
+
 def _make_shop_items(floor_level, item_data):
     from entities.item import Item
     # 골드 수입 스케일(1 + (f-1)^0.65 * 0.12)보다 완만한 가격 상승(0.07) —

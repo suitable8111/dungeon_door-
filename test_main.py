@@ -1,5 +1,6 @@
 """테스트 실행: python3 test_main.py [층수] [클래스]  (기본값: 1층 전사)
 클래스:         warrior | archer | mage | axeman  (또는 w/a/m/x)
+밸런스 테스트: python3 test_main.py 5 warrior --level 5 --boss
 2차 전직 테스트: 전직 id 또는 <직업>1/<직업>2 로 Lv40 전직 상태로 바로 시작
   예) python3 test_main.py 10 dual_blade   (=warrior2 / w2 도 동일)
       python3 test_main.py 10 a1  (석궁마스터) · m2 (스피드마법사) · warrior1 (쌍검사)
@@ -23,6 +24,7 @@
   또는 python3 test_main.py 999 로 간 뒤 던전 문을 밟으면 실제 클리어로 정산.
 """
 import sys
+import random
 
 try:
     import pygame
@@ -63,6 +65,34 @@ pygame.init()
 game = Game()
 
 args = sys.argv[1:]
+balance_level = None
+# Optional fixture switches only: never alter ordinary entry or production saves.
+ready_pause = '--ready' in args
+starter_supplies = '--supplies' in args
+for flag in ('--ready', '--supplies'):
+    if flag in args:
+        args.remove(flag)
+if '--seed' in args:
+    i = args.index('--seed')
+    if i + 1 >= len(args):
+        raise SystemExit('--seed requires an integer')
+    random.seed(int(args[i+1]))
+    del args[i:i+2]
+boss_start = '--boss' in args
+if boss_start:
+    args.remove('--boss')
+if '--level' in args:
+    idx = args.index('--level')
+    if idx + 1 >= len(args):
+        raise SystemExit('--level requires an integer 1–99')
+    balance_level = int(args[idx + 1])
+    if not 1 <= balance_level <= 99:
+        raise SystemExit('--level requires an integer 1–99')
+    del args[idx:idx+2]
+if boss_start and balance_level is None:
+    raise SystemExit('--boss requires --level to avoid max-stat debug')
+if (ready_pause or starter_supplies) and not (boss_start and balance_level is not None):
+    raise SystemExit('--ready and --supplies require --boss --level')
 char_class, _subclass = _pop_class(args)
 arg1 = args[0].lower() if args else ''
 
@@ -119,7 +149,7 @@ elif arg1 == 'mp-join':
     print(f"[MP] {ip} 접속 완료 — 같은 마을에서 만나요")
 else:
     TEST_FLOOR = int(args[0]) if args else 1
-    game.start_test_mode(TEST_FLOOR, char_class=char_class)
+    game.start_test_mode(TEST_FLOOR, char_class=char_class, balance_level=balance_level, boss_start=boss_start)
 
 # 전직 지정 시: Lv40 + 즉시 전직 상태로 시작 (테스트용)
 if _subclass and game.player is not None:
@@ -133,5 +163,14 @@ if _subclass and game.player is not None:
     else:
         print(f"[TEST] 전직 실패: {_subclass} (base={game.player.char_class})")
 
+if starter_supplies:
+    game._give_inventory_item('health_potion', count=3)
+    game._give_inventory_item('return_scroll', count=5)
+if ready_pause:
+    game.dungeon.update_visibility(game.player.x, game.player.y)
+    game._pause_sel = 0
+    game.state = 'paused'
+    print('[TEST] Ready fixture: resume with Escape; ordinary level stats, no invulnerability.', flush=True)
+    game.clock.tick()
 game.run()
 pygame.quit()

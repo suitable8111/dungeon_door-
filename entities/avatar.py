@@ -101,7 +101,22 @@ def draw_avatar(surf, cx, cy, scale, appearance=None, char_class='warrior'):
     # ── 몸통/튜닉 (rows 9-15, cols 3-8) ──
     for gy in range(9, 16):
         for gx in range(3, 9):
-            P(gx, gy, tunic if (gx + gy) % 2 == 0 else tunic_d)
+            col = _shade(tunic,-42) if gx in (3,8) else (_shade(tunic,20) if gx==4 else tunic if gx<=6 else tunic_d)
+            P(gx, gy, col)
+    if char_class == 'warrior':
+        for gx in range(4,8):
+            P(gx,10,_shade(trim,-14)); P(gx,11,_shade(trim,-44))
+        P(4,12,trim); P(7,12,_shade(trim,-22))
+    elif char_class == 'archer':
+        for gx,gy in ((4,9),(5,10),(6,11),(7,12)): P(gx,gy,trim)
+        P(3,10,_shade(tunic,30)); P(3,11,_shade(tunic,30))
+    elif char_class == 'mage':
+        for gy in range(10,15): P(5,gy,trim);P(6,gy,_shade(trim,-45))
+        P(5,12,(220,202,255));P(6,12,(156,112,228))
+    elif char_class == 'axeman':
+        for gx in range(4,8):
+            P(gx,9,trim);P(gx,10,_shade(trim,-26))
+        for gx,gy in ((4,11),(5,12),(6,13),(7,14)): P(gx,gy,_shade(boot,-8))
     # 벨트
     for gx in range(3, 9):
         P(gx, 15, trim if gx in (5, 6) else _shade(trim, -30))
@@ -250,12 +265,35 @@ def draw_avatar_tile(surf, x, y, facing='down', frame=0, phase=0,
         for gx in (9, 10):
             B(gx, gy + ro, pants if gy < 15 else boot)
 
-    # ── 몸통/튜닉 (rows 8-12, cols 5-10) ──
+    # Draped cloth and asymmetrical lit planes instead of noisy checkerboard.
+    # The class color is preserved; silhouettes/details identify classes at 1x.
+    outline = _shade(tunic, -52)
+    hi = _shade(tunic, 24)
     for gy in range(8, 13):
         for gx in range(5, 11):
-            B(gx, gy, tunic if (gx + gy) % 2 == 0 else tunic_d)
-    for gx in range(5, 11):        # 벨트
-        B(gx, 12, trim if gx in (7, 8) else _shade(trim, -28))
+            shade = outline if gx in (5,10) else (hi if gx == 6 and gy < 12 else
+                    tunic if gx <= 8 else tunic_d)
+            B(gx, gy, shade)
+    if char_class == 'warrior':
+        # Steel breastplate and red shoulder mantle
+        for gx in (6,7,8,9): B(gx,8,_shade(trim,-28) if gx>8 else trim)
+        for gx in (7,8): B(gx,9,_shade(trim,-45))
+    elif char_class == 'archer':
+        # Cross-body leather baldric and leaf-green cape
+        for gx,gy in ((6,8),(7,9),(8,10),(9,11)): B(gx,gy,trim)
+        if facing == 'up':
+            for gy in (9,10,11): B(5,gy,hi)
+    elif char_class == 'mage':
+        # Violet robe with embroidered golden/light trim
+        for gy in range(8,12): B(7,gy,trim)
+        B(8,8,trim);B(8,10,_shade(trim,-26))
+    elif char_class == 'axeman':
+        # Heavy leather vest and bronze harness
+        for gx in (6,9):
+            for gy in (8,9,10): B(gx,gy,_shade(trim,-20))
+        B(7,10,trim);B(8,10,_shade(trim,-32))
+    for gx in range(5, 11):
+        B(gx, 12, trim if gx in (7, 8) else _shade(trim, -37))
 
     # ── 팔 (cols 3-4, 11-12) 소매+손, 걷기시 반대로 스윙 ──
     la, ra = (ro, lo)              # 팔은 다리와 반대 위상
@@ -263,11 +301,19 @@ def draw_avatar_tile(surf, x, y, facing='down', frame=0, phase=0,
         col = tunic_d if gy < 11 else skin
         B(4, gy + la, col); B(3, gy + la, _shade(col, -16))
         B(11, gy + ra, col); B(12, gy + ra, _shade(col, -16))
+    if char_class in ('warrior','axeman'):
+        B(3,8+la,_shade(trim,-22)); B(4,8+la,trim)
+        B(11,8+ra,trim); B(12,8+ra,_shade(trim,-30))
+    elif char_class == 'mage':
+        B(4,10+la,trim); B(11,10+ra,trim)
+    elif char_class == 'archer':
+        B(4,10+la,_shade(trim,-24)); B(11,10+ra,_shade(trim,-24))
 
     # ── 머리 (rows 2-7, cols 5-10) ──
     for gy in range(2, 8):
         for gx in range(5, 11):
-            Bhead(gx, gy, skin)
+            Bhead(gx, gy, skin_d if gx==10 or gy==7 else
+                  _shade(skin,9) if gx==6 and gy in (3,4) else skin)
     Bhead(7, 7, skin_d); Bhead(8, 7, skin_d)   # 목/턱
 
     # ── 얼굴 (방향별) ──
@@ -342,11 +388,19 @@ def draw_avatar_tile(surf, x, y, facing='down', frame=0, phase=0,
             steel, steel_hi = (205, 210, 222), (236, 239, 246)
         guard, grip, pommel = (150, 120, 60), (110, 80, 48), (232, 202, 92)
         if phase == 2:                        # 앞으로 내려친 슬래시(오른쪽으로 뻗음)
-            for gx in range(11, 15):
-                B(gx, 9, steel)
-            B(14, 9, steel_hi)
-            B(11, 8, guard); B(11, 10, guard)
-            B(10, 9, grip); B(9, 9, pommel)
+            if facing in ('up','down'):
+                ys = range(1,6) if facing=='up' else range(10,15)
+                for gy in ys: B(8,gy,steel)
+                B(8,1 if facing=='up' else 14,steel_hi)
+                g = 6 if facing=='up' else 9
+                B(7,g,guard);B(8,g,guard);B(9,g,guard)
+                B(8,g+1 if facing=='up' else g-1,grip)
+            else:
+                for gx in range(10, 15):
+                    B(gx, 9, steel)
+                B(14, 9, steel_hi)
+                B(11, 8, guard); B(11, 10, guard)
+                B(10, 9, grip); B(9, 9, pommel)
         else:                                 # 대기/준비 — 오른쪽에 세워 든 칼
             up = 2 if phase == 1 else 0        # 준비 자세면 살짝 치켜듦
             for gy in range(3 - up, 9 - up):
@@ -378,10 +432,17 @@ def draw_avatar_tile(surf, x, y, facing='down', frame=0, phase=0,
         haft, haft_hi = (128, 92, 54), (168, 126, 78)
         blade, blade_hi = (200, 205, 216), (238, 240, 248)
         if phase == 2:                        # 앞으로 내려친 도끼(오른쪽 아래로)
-            for gx in range(11, 15):
-                B(gx, 10, haft)
-            B(14, 9, blade); B(15, 9, blade); B(14, 10, blade); B(15, 10, blade)
-            B(14, 8, blade); B(15, 8, blade_hi); B(15, 11, blade)
+            if facing in ('up','down'):
+                ys = range(2,9) if facing=='up' else range(8,14)
+                for gy in ys: B(8,gy,haft)
+                gy = 1 if facing=='up' else 13
+                for gx in range(6,11): B(gx,gy,blade_hi);B(gx,gy+1,blade)
+                B(6,gy+2,blade); B(10,gy+2,blade)
+            else:
+                for gx in range(11, 15):
+                    B(gx, 10, haft)
+                B(14, 9, blade); B(15, 9, blade); B(14, 10, blade); B(15, 10, blade)
+                B(14, 8, blade); B(15, 8, blade_hi); B(15, 11, blade)
         else:                                 # 대기/준비 — 세워 든 도끼 + 넓은 날
             up = 2 if phase == 1 else 0
             for gy in range(4 - up, 13 - up):

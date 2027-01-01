@@ -565,6 +565,12 @@ class TownScene:
         for npc in sorted(self.visible_npcs(), key=lambda n: n['fy']):
             sx = int(npc['fx'] - ox)
             sy = int(npc['fy'] - oy)
+            if not surf.get_rect().inflate(110,100).colliderect((sx,sy,ts,ts)):
+                continue
+            # Render contact shadow before NPC; it has no collision meaning.
+            shadow = pygame.Surface((24,9),pygame.SRCALPHA)
+            pygame.draw.ellipse(shadow,(10,16,13,110),(0,0,24,9))
+            surf.blit(shadow,(sx+4,sy+ts-6))
             walk = int(math.sin(ticks * 0.02)) if npc.get('moving') else 0
             if npc.get('animal'):                        # 농장 동물 — 이름표 없음
                 self._draw_animal(surf, sx, sy + walk, npc['animal'],
@@ -599,7 +605,12 @@ class TownScene:
                 label = t('interact_hint') + ' ' + label
             txt = font.render(label, True,
                               (255, 235, 140) if near else (200, 190, 160))
-            surf.blit(txt, (sx + ts // 2 - txt.get_width() // 2, sy - 14))
+            lx = sx + ts // 2 - txt.get_width() // 2
+            if near or not npc.get('ambient'):
+                rect=pygame.Rect(lx-4,sy-16,txt.get_width()+8,txt.get_height()+4)
+                pygame.draw.rect(surf,(22,29,28),rect,border_radius=3)
+                if near: pygame.draw.rect(surf,(157,132,73),rect,1,border_radius=3)
+            surf.blit(txt, (lx, sy - 14))
 
         sx = self.portal_pos[0] * ts - ox
         sy = self.portal_pos[1] * ts - oy
@@ -630,11 +641,8 @@ class TownScene:
     # ── 장식 스프라이트 ───────────────────────────────────────────────
     @staticmethod
     def _draw_tree(s, x, y):
-        cx = x + 16
-        pygame.draw.rect(s, (92, 62, 34), (cx - 3, y + 16, 6, 14))       # 줄기
-        pygame.draw.circle(s, (36, 88, 40), (cx, y + 12), 12)            # 잎
-        pygame.draw.circle(s, (52, 118, 56), (cx - 4, y + 8), 8)
-        pygame.draw.circle(s, (66, 140, 66), (cx + 4, y + 9), 7)
+        from core.town_art import tree
+        s.blit(tree(),(x,y))
 
     @staticmethod
     def _draw_well(s, x, y, tk):
@@ -1001,8 +1009,12 @@ class TownScene:
     # ── 집: 지붕 / 실내 / 문 ──────────────────────────────────────────
     def _draw_houses(self, surf, ox, oy, px, py, ticks):
         ts = TILE_SIZE
+        visible = surf.get_rect().inflate(96,96)
         for hs in self._houses:
             rects = hs['rects']
+            if not any(visible.colliderect((rx*ts-ox,ry*ts-oy,rw*ts,rh*ts))
+                       for rx,ry,rw,rh in rects):
+                continue
             inside = (px, py) in hs['inside']    # 실제 실내 타일 판정(L자 이음새 포함)
             if inside:
                 for (rx, ry, rw, rh) in rects:      # 실내 바닥(각 날개)
@@ -1068,11 +1080,19 @@ class TownScene:
         pygame.draw.polygon(surf, roof, [(cx, top - 4), (sx - ex + 5, top + 8), (sx + pw + ex - 5, top + 8)])
         # 용마루 + 기와줄
         pygame.draw.line(surf, roof_hi, (sx - ex, top + 8), (sx + pw + ex, top + 8), 2)
-        for ry in range(top + 14, sy + roof_h, 7):
+        for row,ry in enumerate(range(top + 14, sy + roof_h, 7)):
             pygame.draw.line(surf, roof_d, (sx - ex, ry), (sx + pw + ex, ry), 1)
+            pygame.draw.line(surf, tuple(min(255,c+9) for c in roof),
+                             (sx-ex,ry+1),(sx+pw+ex,ry+1))
+            for tx in range(sx-ex+((row%2)*7),sx+pw+ex,14):
+                pygame.draw.line(surf, roof_d,(tx,ry-5),(tx,ry))
+        pygame.draw.rect(surf,roof_d,(sx-ex,sy+roof_h-4,pw+2*ex,4))
         # 벽 파사드 (앞면 한 줄) + 큼직한 창문(문 양옆) + 박공 다락창
         pygame.draw.rect(surf, (126, 96, 64), (sx, sy + roof_h, pw, ts))
         pygame.draw.rect(surf, (152, 118, 82), (sx, sy + roof_h, pw, 3))
+        for tx in range(sx+1,sx+pw-1,32):
+            pygame.draw.rect(surf,(83,58,39),(tx,sy+roof_h,3,ts))
+        pygame.draw.rect(surf,(76,59,44),(sx,sy+ph-4,pw,4))
         ww, wh = 16, 20                     # 시원한 큰 창
         wy = sy + roof_h + (ts - wh) // 2
         for wx in (sx + pw // 4 - ww // 2, sx + 3 * pw // 4 - ww // 2):

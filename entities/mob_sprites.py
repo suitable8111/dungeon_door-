@@ -54,8 +54,14 @@ def mc_humanoid(s, x, y, col, t, skin=(150, 190, 110), helmet=None, horns=False,
     for gx in (5, 6, 9, 10):
         B(s, x, y, gx, 13, pants, 1, 2)
         B(s, x, y, gx, 15, D(pants, 30))       # 발
-    # 몸통
-    checker(s, x, y, 5, 7 + boy, 6, 5, col, dark)
+    # One-sided light and dark edge with leather strap, not checker noise.
+    for gy in range(7+boy,12+boy):
+        for gx in range(5,11):
+            shade = D(col,42) if gx in (5,10) else (L(col,22) if gx==6 else col if gx<=8 else dark)
+            B(s,x,y,gx,gy,shade)
+    B(s,x,y,6,8+boy,(134,105,70)); B(s,x,y,7,9+boy,(118,88,57))
+    B(s,x,y,8,10+boy,(118,88,57)); B(s,x,y,9,11+boy,(159,128,79))
+    B(s,x,y,6,11+boy,D(col,52),4,1)
     # 팔
     for gx in (3, 12):
         B(s, x, y, gx, 7 + boy, dark, 1, 3)
@@ -122,13 +128,22 @@ def mc_skeleton(s, x, y, col, t, weapon=None, shield=False, bow=False, tint=None
     if tint:                                       # 색 accent (머리 위)
         B(s, x, y, 5, 2 + boy, tint, 6, 1)
     if bow:
-        for gy in range(3, 12):
-            B(s, x, y, 13, gy + boy, (140, 100, 56))
-        B(s, x, y, 12, 7 + boy, (220, 220, 230))   # 시위
+        # Curved amber bow, vertical string and quiver distinguish ranged role.
+        for gx,gy in ((13,3),(14,4),(14,5),(14,6),(14,7),(14,8),(14,9),(13,10),(12,11)):
+            B(s,x,y,gx,gy+boy,(186,132,72))
+        for gy in range(4,11): B(s,x,y,12,gy+boy,(216,221,218))
+        B(s,x,y,12,7+boy,(247,203,107),3,1)
+        B(s,x,y,5,7+boy,(102,78,51));B(s,x,y,5,8+boy,(145,109,65))
     elif weapon:
         _weapon(s, x, y, 13, boy, weapon)
     if shield:
-        B(s, x, y, 2, 7 + boy, (150, 120, 70), 2, 4)
+        # A broad blue-steel shield is visible before its directional guard glints.
+        B(s,x,y,1,6+boy,(35,55,76),4,6)
+        B(s,x,y,2,6+boy,(136,174,198),3,1)
+        B(s,x,y,1,7+boy,(104,143,172),1,4)
+        B(s,x,y,2,7+boy,(57,100,138),3,4)
+        B(s,x,y,3,8+boy,(210,223,217))
+        B(s,x,y,2,12+boy,(105,139,158),2,1)
 
 
 def mc_mage(s, x, y, col, t, hat=False, staff=True, eye=(120, 220, 255)):
@@ -438,6 +453,140 @@ def _make(archetype, kwargs):
 
 
 MC_ENEMY_SPRITE_FNS = {key: _make(a, kw) for key, (a, kw) in _SPEC.items()}
+
+
+# Original, hand-authored early-enemy silhouettes. Letter runs are expanded
+# using the existing 2px block grid, without image assets or new dependencies.
+def _pixel_rows(s,x,y,rows,palette):
+    for gy,row in enumerate(rows):
+        gx=0
+        while gx<len(row):
+            key=row[gx];end=gx+1
+            while end<len(row) and row[end]==key: end+=1
+            if key!='.': B(s,x,y,gx,gy,palette[key],end-gx,1)
+            gx=end
+
+_RAT_ROWS=(
+'................',
+'................',
+'................',
+'................',
+'...........oo...',
+'..........oho...',
+'.........oddo...',
+'....ooooohddeo..',
+'..oohhhhhhhddno.',
+'.othbbbhbbbdnno.',
+'otobbbbbbbbdoo..',
+'..oodddddddo....',
+'....of..of......',
+'................',
+'................',
+'................')
+_BAT_UP=(
+'................',
+'................',
+'.o............o.',
+'.odo........odo.',
+'..odoo....oodo..',
+'..obddooooddbo..',
+'...obdhbbhdbo...',
+'....obhhbhbo....',
+'.....obeeoo.....',
+'.....odffdo.....',
+'......oooo......',
+'................',
+'................',
+'................',
+'................',
+'................')
+_BAT_DOWN=(
+'................',
+'................',
+'......o..o......',
+'.....ohoodo.....',
+'....oobhbdoo....',
+'...obdhbbhdbo...',
+'..obddbeebddbo..',
+'.obddobffboddbo.',
+'.odo..oooo..odo.',
+'.oo..........oo.',
+'.o............o.',
+'................',
+'................',
+'................',
+'................',
+'................')
+_LICH_ROWS=(
+'......g..g......',
+'.....gggggg.....',
+'....ohhhhhoo....',
+'....ohdddhho....',
+'...ohdbeebdho.o.',
+'...ohdbffbdhoogo',
+'...ohddbbddhooGo',
+'..ohhhhhhhhhoogo',
+'..ohdggggddho.o.',
+'..ohdhggdhho.ow.',
+'.ohddhqhddho.ow.',
+'.ohddhqhdhho.ow.',
+'.ohddhqhddhhoow.',
+'.ohhhhhhhhhhoow.',
+'..oddddddddo.ow.',
+'....oooooo......')
+def _early_rat(s,x,y,col,t):
+    palette={'o':D(col,95),'h':L(col,32),'b':col,'d':D(col,35),
+             'n':(227,132,134),'e':(255,209,104),'f':D(col,60),'t':(174,105,103)}
+    _pixel_rows(s,x,y,_RAT_ROWS,palette)
+    # ground-bound two-frame feet; no change to hitboxes or orientation.
+    if (t//180)%2: B(s,x,y,5,13,palette['f']); B(s,x,y,10,13,palette['f'])
+    else: B(s,x,y,4,13,palette['f']); B(s,x,y,9,13,palette['f'])
+
+def _early_bat(s,x,y,col,t):
+    palette={'o':D(col,83),'b':col,'h':L(col,35),'d':D(col,35),
+             'e':(251,119,120),'f':(215,190,197)}
+    _pixel_rows(s,x,y,_BAT_UP if (t//110)%2 else _BAT_DOWN,palette)
+
+def _first_lich(s,x,y,col,t):
+    """Original 32px guardian portrait: ceremonial ragged robe, bone mask,
+    angular brass crown and a swaying soul crystal. Integer-pixel animation.
+    The actual occupied tile and attack telegraphs remain unchanged."""
+    sway = (0, 1, 0, -1)[(t//180)%4]
+    rise = (0, 1, 1, 0)[(t//190)%4]
+    ink=(17,22,33); cloth=(40,71,77); light=(85,141,133)
+    fold=(27,45,57); edge=(153,184,158); gold=(189,150,79)
+    shine=(246,217,136); bone=(203,220,208); shade=(108,144,137)
+    glow=(103,229,204); bright=(211,255,236)
+    def poly(color, points):
+        pygame.draw.polygon(s,color,[(x+px,y+py-rise) for px,py in points])
+    def rect(color, px,py,w,h):
+        pygame.draw.rect(s,color,(x+px,y+py-rise,w,h))
+    # Cape silhouette, pointed mantle and torn lower edges.
+    poly(ink,[(8,7),(22,7),(28,16),(26,24),(29,29),(24,30),(20,28),(17,30),(13,28),(9,30),(3,29),(6,22),(3,16)])
+    poly(fold,[(8,10),(22,10),(26,16),(24,24),(26,28),(20,26),(17,28),(12,26),(7,28),(8,21),(5,16)])
+    poly(cloth,[(10,11),(20,11),(23,15),(21,18),(23,26),(18,27),(14,24),(10,27),(8,26),(11,18),(7,15)])
+    poly(light,[(8,13),(11,12),(14,15),(12,18),(10,23),(8,25),(10,18),(6,16)])
+    poly(edge,[(7,14),(11,12),(13,14),(10,16),(7,17),(5,16)])
+    poly(gold,[(11,13),(14,16),(15,23),(17,26),(19,26),(17,23),(16,16),(19,13),(18,12),(15,14),(12,12)])
+    # Skull face and crown: eye sockets stay dark, rather than flat white.
+    poly(ink,[(8,4),(11,1),(13,3),(16,1),(18,3),(21,0),(23,4),(22,12),(18,15),(12,15),(8,11)])
+    poly(gold,[(9,4),(11,2),(13,5),(16,2),(18,5),(21,2),(22,5),(21,7),(10,7)])
+    rect(shine,11,4,2,1);rect(shine,16,3,1,2);rect(shine,19,4,2,1)
+    poly(bone,[(11,7),(19,7),(21,9),(20,12),(18,12),(18,14),(12,14),(12,12),(10,11),(10,9)])
+    rect(shade,18,7,2,2);rect(shade,11,12,2,1);rect(shade,17,12,2,1)
+    rect(ink,11,9,4,2);rect(ink,17,9,3,2);rect(glow,12,9,2,1);rect(glow,18,9,1,1)
+    rect(ink,15,11,1,2);rect(ink,13,13,1,1);rect(ink,16,13,1,1)
+    # Raised bony hand and staff, soul crystal moved by a small breathing cycle.
+    rect(ink,26,7,3,22);rect((104,79,54),27,10,1,18);rect(shine,27,13,1,2)
+    rect(bone,23,17,3,2);rect(shade,24,19,2,1)
+    cx=27+sway; cy=6
+    poly(ink,[(cx,1),(cx+4,5),(cx+3,9),(cx,12),(cx-4,7),(cx-3,4)])
+    poly(glow,[(cx,2),(cx+3,5),(cx+2,8),(cx,10),(cx-3,7),(cx-2,4)])
+    poly(bright,[(cx,3),(cx+1,5),(cx,8),(cx-1,5)])
+    rect(bright,5+sway,10,1,1);rect(light,21-sway,25,1,1)
+
+# Preserve the existing generic archetypes for all other enemies and NPCs.
+MC_ENEMY_SPRITE_FNS.update(rat=_early_rat, bat=_early_bat, lich=_first_lich)
 
 
 def mc_generic(s, x, y, col, t):

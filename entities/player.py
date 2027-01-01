@@ -108,6 +108,8 @@ class Player(Entity):
         # 인벤토리 (최대 20칸)
         self.inventory: list    = []
         self.max_inventory: int = 20
+        self._quick_slot_keys = ['health_potion', None, None, None, None]
+        self._quick_slots_initialized = False
 
         # 장착 장비 {슬롯: Item | None}
         self.equipment: dict = {
@@ -220,15 +222,70 @@ class Player(Entity):
         if it.durability <= 0:
             self.just_broken.append(it)
 
+    def _initialize_quick_slots(self):
+        if self._quick_slots_initialized:
+            return
+        self._quick_slots_initialized = True
+        # Legacy profiles/direct fixtures: migrate in inventory order, while
+        # reserving #1 for a potion even when the old stack was already empty.
+        for item in self.inventory:
+            self._bind_quick_item(item, reclaim=False)
+
+    def _bind_quick_item(self, item, *, reclaim=True):
+        if item.item_type != 'consumable' or not item.key:
+            return
+        if item.key in self._quick_slot_keys:
+            return
+        # Only acquisition of an item can allocate/reuse a slot. Depletion and
+        # merely viewing the HUD cannot rebind any other existing item.
+        live_keys = {it.key for it in self.inventory
+                     if it.item_type == 'consumable' and it.count > 0}
+        for i in range(1, 5):
+            if self._quick_slot_keys[i] is None:
+                self._quick_slot_keys[i] = item.key
+                return
+        if reclaim:
+            for i in range(1, 5):
+                if self._quick_slot_keys[i] not in live_keys:
+                    self._quick_slot_keys[i] = item.key
+                    return
+
+    def quick_slots(self):
+        """Exactly five Item/None slots, shared by the HUD and input mapping."""
+        self._initialize_quick_slots()
+        live = {}
+        for item in self.inventory:
+            if item.item_type == 'consumable' and item.count > 0:
+                live.setdefault(item.key, item)
+        return [live.get(key) for key in self._quick_slot_keys]
+
+    def quick_slot_keys(self):
+        self._initialize_quick_slots()
+        return list(self._quick_slot_keys)
+
+    def restore_quick_slots(self, saved, item_data_dict):
+        if isinstance(saved, list) and len(saved) == 5:
+            self._quick_slots_initialized = True
+            self._quick_slot_keys = ['health_potion', None, None, None, None]
+            for i, key in enumerate(saved[1:], 1):
+                if (isinstance(key, str) and key not in self._quick_slot_keys
+                        and item_data_dict.get(key, {}).get('type') == 'consumable'):
+                    self._quick_slot_keys[i] = key
+        else:
+            self._initialize_quick_slots()
+
     def add_item(self, item) -> bool:
         """인벤토리에 추가 — 소모품은 같은 종류에 개수 누적(스택). 반환: 성공."""
+        self._initialize_quick_slots()
         if getattr(item, 'is_stackable', False):
             for e in self.inventory:
                 if getattr(e, 'is_stackable', False) and e.key == item.key:
                     e.count += getattr(item, 'count', 1)
+                    self._bind_quick_item(e)
                     return True
         if len(self.inventory) < self.max_inventory:
             self.inventory.append(item)
+            self._bind_quick_item(item)
             return True
         return False
 
@@ -402,6 +459,7 @@ class Player(Entity):
             if item:
                 p.inventory.append(item)
 
+        p.restore_quick_slots(data.get('quick_slot_keys'), item_data_dict)
         p.equipment = {'head': None, 'body': None, 'weapon': None, 'off_hand': None, 'accessory': None, 'feet': None}
         _COMPAT = {'armor': 'body'}
         for slot, entry in data.get('equipment', {}).items():
