@@ -6,6 +6,24 @@ MOVE_INITIAL_DELAY = 300
 MOVE_REPEAT_RATE   = 220
 
 
+class _GameplayKeys:
+    """Retain native key polling, with observed Korean-layout physical aliases."""
+    def __init__(self, raw, aliases):
+        self.raw = raw
+        self.aliases = aliases
+
+    def __getitem__(self, key):
+        if self.raw[key]:
+            return True
+        alias = self.aliases.get(key)
+        if alias is not None:
+            try:
+                return bool(self.raw[alias])
+            except (IndexError, KeyError):
+                return False
+        return False
+
+
 class InputHandler:
     # 이동: 방향키 + 숫자패드만 사용
     _MOVE = {
@@ -42,6 +60,7 @@ class InputHandler:
 
     def __init__(self):
         self.wasd_move = False
+        self._ime_aliases = {}  # Latin physical key -> observed Hangul SDL keycode
         self._prev_single  = set()
         self._held_key     = None
         self._move_timer   = 0.0
@@ -49,6 +68,32 @@ class InputHandler:
         self._wasd_prev    = set()
         self._wasd_fired   = set()
         self._ctrl_prev    = set()  # Ctrl 조합 중복 방지
+
+    def observe_event(self, event, *, text_input=False):
+        """Normalize gameplay shortcuts when SDL reports a Hangul keycode.
+
+        SDL on macOS Korean input can report key=12596 (ㄴ), scancode=S;
+        get_pressed()[K_s] then stays false. The original Hangul keycode still
+        reports real held/released state, so use it rather than latch a key.
+        Do not rewrite name/chat/invite text or other keyboard layouts.
+        """
+        if event.type == pygame.WINDOWFOCUSLOST:
+            self._ime_aliases.clear()
+        if event.type != pygame.KEYDOWN:
+            return
+        key = event.key
+        scan = getattr(event, 'scancode', -1)
+        if pygame.KSCAN_A <= scan <= pygame.KSCAN_Z and (
+                0x1100 <= key <= 0x11ff or 0x3130 <= key <= 0x318f or 0xac00 <= key <= 0xd7a3):
+            physical = pygame.K_a + scan - pygame.KSCAN_A
+            if not text_input:
+                self._ime_aliases[physical] = key
+                event.key = physical
+        elif pygame.K_a <= key <= pygame.K_z:
+            self._ime_aliases.pop(key, None)
+
+    def pressed(self):
+        return _GameplayKeys(pygame.key.get_pressed(), self._ime_aliases)
 
     def set_control_layout(self, layout):
         self.wasd_move = layout == 'wasd'
@@ -69,7 +114,7 @@ class InputHandler:
 
     def update(self, dt_ms):
         """매 프레임 호출. 발생한 액션 리스트를 반환."""
-        keys    = pygame.key.get_pressed()
+        keys    = self.pressed()
         actions = []
         ctrl    = keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL]
         shift   = keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]

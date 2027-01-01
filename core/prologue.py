@@ -219,6 +219,7 @@ def events(g,dt):
     m=g._prologue
     initial=g.state
     for ev in pygame.event.get():
+        g.input.observe_event(ev)
         if ev.type==pygame.QUIT: g._quit_game()
         if ev.type == pygame.KEYDOWN:
             if g.state=='prologue_loss':
@@ -496,6 +497,7 @@ def reward_button():
 
 def reward_events(g,dt):
     for ev in pygame.event.get():
+        g.input.observe_event(ev)
         if ev.type==pygame.QUIT:g._quit_game()
         if ((ev.type==pygame.KEYDOWN and ev.key in (pygame.K_RETURN,pygame.K_KP_ENTER))
                 or (ev.type==pygame.MOUSEBUTTONDOWN and ev.button==1

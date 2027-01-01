@@ -3482,6 +3482,9 @@ class Game:
         initial_state = self.state
         was_intro = self.state == 'chapter_intro'
         for event in pygame.event.get():
+            self.input.observe_event(event, text_input=(self.state == 'char_create'
+                or self._chat_open or self._mp_join_open
+                or (self.state == 'menu' and self._menu_page == 'multiplayer')))
             if event.type == pygame.QUIT:
                 self._quit_game()
 
@@ -4957,7 +4960,7 @@ class Game:
 
     def _held_move_dir(self):
         """현재 눌려 있는 방향키 (커맨드 액션 판정용). 없으면 None."""
-        keys = pygame.key.get_pressed()
+        keys = self.input.pressed()
         for k, vec in self.input.move_keys(keys).items():
             if keys[k] and 0 in vec:
                 return vec

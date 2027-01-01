@@ -3,6 +3,7 @@
 ## v3.6.0 — Combat, Clarity & Onboarding / 전투·시인성·초반 안내
 
 ### English
+- **Korean keyboard controls** — gameplay responds to the physical letter keys when SDL reports Hangul keycodes; character-name, chat and invite input retain their original text handling.
 - **A safe practice before the memory battle** — new solo characters can try movement, basic attack and skill inputs in a foe-free arena with no timer. Enter or the Start button begins the original waves with clean HP/SP and practice state discarded.
 - **Readable controls when hit** — the dungeon control hint is composited on an opaque, dark matte so that transparent font color cannot turn into a solid pale rectangle; the boss hint remains clear of the HP bar.
 - **Art, voice and performance** — polished pixel avatars, monster silhouettes, stone and biome lighting, title and HUD, original short resident babble, and deferred loading of existing soundtrack tracks. A successful three-hit basic chain primes a 20% attack-skill SP discount for four seconds.
@@ -15,6 +16,7 @@
 - Memory prologue, Endless Survival and Daily retain their legacy SP economy. Tactical enemy changes are solo-campaign only; cooperative campaign uses the new basic SP rules with old enemy behavior. Existing saves use the same schema.
 
 ### 한국어
+- **한글 입력 상태에서도 게임 조작** — 한글 입력기에서 SDL이 자모 키코드를 전달해도 물리 알파벳 키로 스킬과 단축키를 처리합니다. 캐릭터 이름·채팅·초대 코드 입력은 기존대로 유지합니다.
 - **기억 전투 전에 안전 연습** — 신규 싱글 캐릭터는 적과 제한 시간이 없는 연습 공간에서 이동·기본 공격·스킬 입력을 익힐 수 있습니다. Enter 또는 시작 버튼을 누르면 연습 상태를 초기화하고 기존 웨이브를 시작합니다.
 - **피격 순간에도 선명한 조작 안내** — 던전 조작 안내 문구를 불투명한 어두운 배경에 합성하여 투명 폰트 색이 밝은 직사각형으로 나타나는 현상을 방지합니다. 보스 체력 표시와 겹치지 않도록 유지합니다.
 - **아트·주민 음성·성능** — 픽셀 캐릭터·몬스터·석조와 지역별 조명·HUD를 개선하고 주민별 짧은 오리지널 비언어 음성을 추가했습니다. 기존 배경음악 로딩은 필요한 시점으로 미뤘으며, 3타 적중 연계 시 4초 동안 공격 스킬 SP가 20% 할인됩니다.
