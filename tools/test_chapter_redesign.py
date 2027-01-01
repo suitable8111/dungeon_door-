@@ -40,7 +40,7 @@ def run():
         g._update_enemies(60000)
         assert g.player.hp==hp0 and positions==[(e.x,e.y,e.hp) for e in g.dungeon.enemies]
         g._render()
-        pygame.image.save(g.screen,'/tmp/dd-chapter-v3-intro.png')
+        pygame.image.save(g.screen,str(pathlib.Path(tmp) / 'dd-chapter-v3-intro.png'))
         pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN,button=1,pos=g._chapter_intro_button().center))
         g._handle_events(16)
         assert g.state=='playing' and g._opening_wait_action
@@ -59,7 +59,7 @@ def run():
         print('PASS intro and pre-action idle frozen; finite 1.8s grace then enemy AI ready')
         # Starter view; actual pygame render.
         g._render()
-        pygame.image.save(g.screen,'/tmp/dd-chapter-v2-start.png')
+        pygame.image.save(g.screen,str(pathlib.Path(tmp) / 'dd-chapter-v2-start.png'))
         def tree(d,start):
             q=collections.deque([start]);seen={start:None}
             while q:
@@ -134,13 +134,13 @@ def run():
         with patch.object(g.input,'update',return_value=[{'type':'attack'},{'type':'interact'}]):
             g._handle_events(16)
         assert g.state=='chapter_route' and g.floor==1
-        g._render();pygame.image.save(g.screen,'/tmp/dd-chapter-v2-doors.png')
+        g._render();pygame.image.save(g.screen,str(pathlib.Path(tmp) / 'dd-chapter-v2-doors.png'))
         g._handle_chapter_route_action({'type':'use_item','slot':0})
         assert g.floor==2
         finish_fade();assert g._door_locked
         g._continue_game(slot=1)
         assert g.player.chapter_route=='combat' and g._door_locked
-        g._render();pygame.image.save(g.screen,'/tmp/dd-chapter-v2-trial.png')
+        g._render();pygame.image.save(g.screen,str(pathlib.Path(tmp) / 'dd-chapter-v2-trial.png'))
         door();assert g.state=='dialog';g._dialog_close()
         defeat(next(e for e in g.dungeon.enemies if e.is_bounty))
         assert not g._door_locked
@@ -191,7 +191,7 @@ def run():
         print('PASS classic/WASD move, Shift skill, Ctrl combo, persisted control toggle')
         for clas in ('warrior','archer','mage','axeman'):
             g.hud.render_char_create(g.screen,clas,'Hero',0)
-            pygame.image.save(g.screen,f'/tmp/dd-chapter-v3-class-{clas}.png')
+            pygame.image.save(g.screen,str(pathlib.Path(tmp) / f'dd-chapter-v3-class-{clas}.png'))
         g.input.set_control_layout('wasd')
         # Reproduce cross-slot transients and unspent skill-point carryover.
         g._skill_points=20
@@ -205,12 +205,12 @@ def run():
         assert g._equipped_skills==default_equipped_for('warrior')
         print('PASS fresh character does not inherit previous gold display, flash, skill points, subclass skills')
         g._render()
-        pygame.image.save(g.screen,'/tmp/dd-chapter-v3-intro-wasd.png')
+        pygame.image.save(g.screen,str(pathlib.Path(tmp) / 'dd-chapter-v3-intro-wasd.png'))
         pygame.event.post(pygame.event.Event(pygame.KEYDOWN,key=pygame.K_RETURN,unicode='\r'))
         g._handle_events(16)
         assert g.state=='playing' and g._opening_wait_action
         g._render()
-        pygame.image.save(g.screen,'/tmp/dd-chapter-v3-quickitems-wasd.png')
+        pygame.image.save(g.screen,str(pathlib.Path(tmp) / 'dd-chapter-v3-quickitems-wasd.png'))
         # Legacy reward overlays use the same explicit selection contract.
         g.state='survival_augment'
         g._aug_choices=['overpower','vitality','frenzy'];g._aug_cursor=0

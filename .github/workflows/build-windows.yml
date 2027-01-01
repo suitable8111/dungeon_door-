@@ -34,8 +34,19 @@ jobs:
           DD_NO_BGM: '1'
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: utf-8
         run: |
           python tools/run_release_regression.py
+
+      - name: Upload regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Regression-${{ runner.os }}
+          path: qa/release-regression/
+          if-no-files-found: ignore
+          retention-days: 30
 
       # ── Steam 도전과제 연동 (App ID 4718470) — 실패해도 빌드는 계속 ──
       - name: Install SteamworksPy (optional)
@@ -143,8 +154,19 @@ jobs:
           DD_NO_BGM: '1'
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: utf-8
         run: |
           python tools/run_release_regression.py
+
+      - name: Upload regression evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Regression-${{ runner.os }}
+          path: qa/release-regression/
+          if-no-files-found: ignore
+          retention-days: 30
 
       # steamworks 파이썬 패키지가 있어야 spec이 번들에 포함(도전과제/리더보드).
       # 네이티브 dylib(SteamworksPy.dylib/libsteam_api.dylib)은 steam_libs/에 커밋됨.
